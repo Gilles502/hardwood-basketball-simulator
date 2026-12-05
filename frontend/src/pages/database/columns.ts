@@ -39,6 +39,12 @@ export const STAT_DEFS: Record<StatView, StatDef[]> = {
     { key: 'ast_pct', label: 'AST%', title: 'Share of teammate baskets he assisted while on court' },
     { key: 'ato', label: 'A/TO', digits: 2 },
     { key: 'per', label: 'PER (est.)', title: 'Hollinger PER, estimated: league average 15' },
+    { key: 'bpm', label: 'BPM', signed: true, title: 'Box Plus/Minus: points per 100 possessions above an average player (0 = average, +8 = MVP level)' },
+    { key: 'vorp', label: 'VORP', title: 'Value over a replacement player (BPM -2.0), scaled to the minutes played' },
+    { key: 'ows', label: 'OWS', title: 'Offensive Win Shares: wins produced by his offense' },
+    { key: 'dws', label: 'DWS', title: 'Defensive Win Shares: wins produced by his defense (the core of the Defensive Player vote)' },
+    { key: 'ws', label: 'WS', title: 'Win Shares: wins this player produced (offense + defense)' },
+    { key: 'ws48', label: 'WS/48', digits: 3, title: 'Win Shares per 48 minutes (.100 = average)' },
     { key: 'gmsc', label: 'GmSc', title: 'Game Score per game' },
     { key: 'pm_pg', label: '+/-', signed: true, title: 'On-court plus/minus per game' },
   ],
@@ -53,6 +59,8 @@ export const FINDER_STATS: { key: string; label: string }[] = [
   { key: 'fg_pct', label: 'FG%' }, { key: 'tp_pct', label: '3P%' }, { key: 'ft_pct', label: 'FT%' },
   { key: 'ts_pct', label: 'TS%' }, { key: 'efg_pct', label: 'eFG%' }, { key: 'usg_pct', label: 'USG%' },
   { key: 'ast_pct', label: 'AST%' }, { key: 'per', label: 'PER (est.)' }, { key: 'gmsc', label: 'Game Score' },
+  { key: 'bpm', label: 'BPM' }, { key: 'vorp', label: 'VORP' }, { key: 'ows', label: 'Offensive Win Shares' },
+  { key: 'dws', label: 'Defensive Win Shares' }, { key: 'ws', label: 'Win Shares' }, { key: 'ws48', label: 'WS/48' },
   { key: 'pm_pg', label: '+/- per game' }, { key: 'tpm_tot', label: '3PM total' },
 ];
 

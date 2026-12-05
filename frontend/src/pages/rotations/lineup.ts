@@ -1,6 +1,8 @@
 // Shared lineup rules for the Tactical Board tabs (Lineup and Minutes).
 import { normalizeRole } from '../../utils/roles';
 
+import type { GrowthOutlook } from '../../utils/growthOutlook';
+
 export interface BoardPlayer {
   nome: string;
   ruolo: string;
@@ -11,6 +13,7 @@ export interface BoardPlayer {
   giorni_infortunio_rimanenti: number;
   is_star: boolean;
   valutazioni_posizionali?: Record<string, number>;
+  growth_outlook?: GrowthOutlook | null;
 }
 
 export const POSITIONS = ['PG', 'SG', 'SF', 'PF', 'C'] as const;

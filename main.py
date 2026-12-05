@@ -3,6 +3,7 @@ import sys
 from core import db_manager
 import os
 import json
+import math
 import random
 import traceback
 import logging
@@ -12,6 +13,8 @@ from core.config import CONFIG, normalize_owner_personality
 from core.league.draft_source import draft_class_file
 from core.league.registry import current_league_era, get_active_registry
 from core.roles import normalize_role, normalize_role_keys
+from core.lineup import pick_starting_five, fit_score, role_penalty
+from core.growth import growth_outlook
 from core.models import Squadra, Giocatore, Abilita, Tendenze, Contract, CumulativeStats, POSITION_COMPATIBILITY_PENALTY, applica_regole_anni_opzioni_contratto, add_retired_player, league_season_scales
 from core.game_engine import Partita # We assume it exists
 from core.models import Coach
@@ -225,7 +228,7 @@ def calcola_hof_score(player_career_data: List[Dict]) -> Tuple[int, Dict]:
     punti_premi = {
         "MVP": 60, "Finals MVP": 50, "DPOY": 30,
         "All-NBA 1st": 25, "All-NBA 2nd": 15, "All-NBA 3rd": 8,
-        "All-Defensive": 12, "6th Man": 5, "All-Rookie": 2, "ROY": 10,
+        "All-Defensive": 12, "All-Defensive 2nd": 6, "6th Man": 5, "All-Rookie": 2, "ROY": 10,
         "All-Star Starter": 10, "All-Star": 8
     }
     
@@ -574,6 +577,7 @@ def build_season_entry(torneo: 'Tournament', record_standings: bool = False) -> 
             "all_nba_2nd": [p.nome for p in torneo.all_nba_teams[1]] if getattr(torneo, 'all_nba_teams', None) and len(torneo.all_nba_teams) > 1 else [],
             "all_nba_3rd": [p.nome for p in torneo.all_nba_teams[2]] if getattr(torneo, 'all_nba_teams', None) and len(torneo.all_nba_teams) > 2 else [],
             "all_defensive": [p.nome for p in getattr(torneo, 'all_defensive_team', [])],
+            "all_defensive_2nd": [p.nome for p in getattr(torneo, 'all_defensive_team_2nd', [])],
             "all_rookie": [p.nome for p in getattr(torneo, 'all_rookie_team', [])],
             **_all_star_premi(torneo)
         },
@@ -591,6 +595,12 @@ def update_league_history(torneo: 'Tournament'):
     """
     history_file = get_historical_file_path("league_history.json")
     stagione_corrente_data = build_season_entry(torneo, record_standings=True)
+    try:
+        from core.analytics_view import team_season_archive
+        stagione_corrente_data["team_seasons"] = team_season_archive(getattr(torneo, 'box_scores', {}) or {},
+                                                                     getattr(torneo, 'playoff_bracket_data', None))
+    except Exception:
+        main_log.warning("Team season archive skipped (History > Greatest Teams uses the standings)", exc_info=True)
 
     if os.path.exists(history_file):
         try:
@@ -636,6 +646,7 @@ def update_player_careers(torneo: 'Tournament'):
         all_nba_2nd_names = {p.nome for p in torneo.all_nba_teams[1]} if len(torneo.all_nba_teams) > 1 else set()
         all_nba_3rd_names = {p.nome for p in torneo.all_nba_teams[2]} if len(torneo.all_nba_teams) > 2 else set()
         all_defensive_names = {p.nome for p in torneo.all_defensive_team}
+        all_defensive_2nd_names = {p.nome for p in getattr(torneo, 'all_defensive_team_2nd', [])}
         all_rookie_names = {p.nome for p in torneo.all_rookie_team}
         
         # All-Star tracking sets
@@ -721,6 +732,7 @@ def update_player_careers(torneo: 'Tournament'):
                 elif p_name in all_nba_3rd_names: season_record["premi"].append("All-NBA 3rd")
                     
                 if p_name in all_defensive_names: season_record["premi"].append("All-Defensive")
+                elif p_name in all_defensive_2nd_names: season_record["premi"].append("All-Defensive 2nd")
                 if p_name in all_rookie_names: season_record["premi"].append("All-Rookie")
                 if roy_name and p_name == roy_name.strip(): season_record["premi"].append("ROY")
                 if mip_name and p_name == mip_name.strip(): season_record["premi"].append("MIP")
@@ -792,6 +804,7 @@ class Tournament:
         self.sesto_uomo: Optional[Giocatore] = None
         self.all_nba_teams: List[List[Giocatore]] = []
         self.all_defensive_team: List[Giocatore] = []
+        self.all_defensive_team_2nd: List[Giocatore] = []
         self.all_rookie_team: List[Giocatore] = []
         self.rookie_of_the_year: Optional[Giocatore] = None
         self.most_improved_player: Optional[Giocatore] = None
@@ -959,7 +972,7 @@ class Tournament:
 
     def get_era_3pt_multiplier(self) -> float:
         """Three-point volume multiplier for the current year: logistic curve (CONFIG.ERA.THREE_*) plus the
-        post-2025 random drift. A 2002 league: ~0.85 in 2002, ~1.06 in 2010, ~1.73 in 2020, ~1.93 in 2025.
+        post-2025 random drift. A 2002 league: ~0.86 in 2002, ~1.22 in 2010, ~1.47 in 2013, ~1.91 in 2020, ~2.01 in 2025.
         A modern-start league keeps the gentler curve (~1.38 in 2025)."""
         era = CONFIG.ERA
         span, inflection = era.THREE_SPAN, era.THREE_INFLECTION
@@ -972,7 +985,7 @@ class Tournament:
 
     def get_era_pace_factor(self) -> float:
         """Pace (possessions) factor for the current year: logistic curve (CONFIG.ERA.PACE_*) plus the post-2025
-        random drift. ~0.91 in 2002 (~91 possessions), ~1.00 in 2020, ~1.02 in 2025, ceiling ~1.035."""
+        random drift. ~0.94 in 2002 (~92 possessions), ~0.96 in 2013, ~1.00 in 2016, ~1.03 from 2020 (ceiling)."""
         era = CONFIG.ERA
         base = self._era_logistic(getattr(self, 'anno_corrente', era.END_YEAR), era.PACE_FLOOR, era.PACE_SPAN,
                                   era.PACE_INFLECTION, era.PACE_RATE)
@@ -3103,10 +3116,14 @@ class Tournament:
         if not tp:
             return
         on_roster = {p.nome for p in squadra.roster} | {str(getattr(p, 'id', '')) for p in squadra.roster}
-        for field in ('offensive_first_option', 'offensive_second_option', 'offensive_third_option'):
+        for field in ('offensive_first_option', 'offensive_second_option', 'offensive_third_option',
+                      'ball_handler', 'ball_handler_2'):
             name = getattr(tp, field, None)
             if name and name not in on_roster:
                 setattr(tp, field, None)
+        mods = getattr(tp, 'player_touch_modifiers', None)
+        if mods:
+            tp.player_touch_modifiers = {n: m for n, m in mods.items() if n in on_roster}
 
     def check_and_adjust_user_rotations(self, squadra: 'Squadra') -> bool:
         """
@@ -3131,49 +3148,69 @@ class Tournament:
                 squadra.rotazioni_personalizzate_utente = {p.nome: p.minuti_target for p in squadra.roster}
                 return True
 
+        backup = squadra.rotazioni_personalizzate_utente
+        sano_ids = {id(p) for p in roster_sano}
+        custom = normalize_role_keys(getattr(squadra, 'user_custom_lineup', None) or {})
+        by_name = {p.nome: p for p in squadra.roster}
+        # Today's five: the user's saved lineup, absent starters replaced below
+        squadra.planned_lineup = {pos: n for pos, n in custom.items() if n in by_name and id(by_name[n]) in sano_ids}
+
         infortunati = [p for p in squadra.roster if p.infortunato or p.is_resting_today]
-        infortunati_con_minuti = [p for p in infortunati if squadra.rotazioni_personalizzate_utente.get(p.nome, 0) > 0]
+        infortunati_con_minuti = [p for p in infortunati if backup.get(p.nome, 0) > 0]
 
         # Scenario A: No injured players among those the user assigned minutes to -> Exact restoration of the user's plan
         if not infortunati_con_minuti:
             changed = False
             for p in squadra.roster:
-                target_backup = squadra.rotazioni_personalizzate_utente.get(p.nome, 0)
+                target_backup = backup.get(p.nome, 0)
                 if p.minuti_target != target_backup:
                     p.minuti_target = target_backup
                     changed = True
             return changed
 
         # Scenario B: There are injuries in the rotation -> Temporary adaptation without overwriting the base plan
-        minuti_da_ridistribuire = sum(squadra.rotazioni_personalizzate_utente.get(p.nome, 0) for p in infortunati_con_minuti)
-        sani_con_minuti = [p for p in roster_sano if squadra.rotazioni_personalizzate_utente.get(p.nome, 0) > 0]
+        sani_con_minuti = [p for p in roster_sano if backup.get(p.nome, 0) > 0]
 
         if not sani_con_minuti:
             # All the rotation starters are injured, temporarily assign to the healthy ones
+            squadra.planned_lineup = {}
             minuti_per_giocatore = 240 // len(roster_sano) if roster_sano else 0
             for p in squadra.roster:
                 p.minuti_target = minuti_per_giocatore if p in roster_sano else 0
             return True
 
-        somma_minuti_sani_backup = sum(squadra.rotazioni_personalizzate_utente.get(p.nome, 0) for p in sani_con_minuti)
-        minuti_aggiornati = {}
-        minuti_assegnati_totali = 0
+        # An absent starter's slot and minutes go to the coach's next man at that role (up to the minutes cap);
+        # only what is left is spread over the others. It used to be spread over everyone, and the slot went to
+        # whoever had the best rating there.
+        cap = self._minutes_cap()
+        minuti_aggiornati = {p.nome: backup.get(p.nome, 0) for p in sani_con_minuti}
+        minuti_da_ridistribuire = 0
+        sostituti = set()
+        for p in infortunati_con_minuti:
+            pos = next((k for k in ('PG', 'SG', 'SF', 'PF', 'C') if custom.get(k) == p.nome), None)
+            rep = self._replacement_for(squadra, pos, sostituti) if pos else None
+            if rep is None:
+                minuti_da_ridistribuire += backup.get(p.nome, 0)
+                continue
+            base = minuti_aggiornati[rep.nome]
+            nuovi = min(max(cap, base), base + backup.get(p.nome, 0))
+            minuti_da_ridistribuire += backup.get(p.nome, 0) - (nuovi - base)
+            minuti_aggiornati[rep.nome] = nuovi
+            sostituti.add(rep.nome)
+            squadra.planned_lineup[pos] = rep.nome
 
-        for p in squadra.roster:
-            if p.infortunato or p.is_resting_today or p not in sani_con_minuti:
-                minuti_aggiornati[p.nome] = 0
-            else:
-                base_min = squadra.rotazioni_personalizzate_utente.get(p.nome, 0)
-                quota = base_min / somma_minuti_sani_backup if somma_minuti_sani_backup > 0 else 0
-                extra = round(quota * minuti_da_ridistribuire)
-                minuti_p = min(44, base_min + extra)
-                minuti_aggiornati[p.nome] = minuti_p
-                minuti_assegnati_totali += minuti_p
+        altri = [p for p in sani_con_minuti if p.nome not in sostituti] or sani_con_minuti
+        somma_minuti_sani_backup = sum(backup.get(p.nome, 0) for p in altri)
+        for p in altri:
+            base_min = minuti_aggiornati[p.nome]
+            quota = backup.get(p.nome, 0) / somma_minuti_sani_backup if somma_minuti_sani_backup > 0 else 0
+            minuti_aggiornati[p.nome] = min(44, base_min + round(quota * minuti_da_ridistribuire))
+        minuti_assegnati_totali = sum(minuti_aggiornati.values())
 
         # Rounding to get exactly 240 minutes
         differenza = 240 - minuti_assegnati_totali
         if differenza != 0 and sani_con_minuti:
-            migliore = max(sani_con_minuti, key=lambda p: minuti_aggiornati[p.nome])
+            migliore = max(altri, key=lambda p: minuti_aggiornati[p.nome])
             minuti_aggiornati[migliore.nome] = max(10, minuti_aggiornati[migliore.nome] + differenza)
 
         changed = False
@@ -3184,6 +3221,27 @@ class Tournament:
                 changed = True
 
         return changed
+
+    def _replacement_for(self, squadra: 'Squadra', pos: str, taken: set) -> Optional[Giocatore]:
+        """The user's next man for an absent starter at `pos`: a healthy player with minutes in the user's plan, not
+        in today's five and not taken by another slot; same role first (nearest role by the role penalty), then
+        the most planned minutes, then OVR."""
+        backup = squadra.rotazioni_personalizzate_utente or {}
+        in_five = set((squadra.planned_lineup or {}).values())
+        cands = [p for p in squadra.roster
+                 if not p.infortunato and not p.is_resting_today and backup.get(p.nome, 0) > 0
+                 and p.nome not in in_five and p.nome not in taken]
+        if not cands:
+            return None
+        return min(cands, key=lambda p: (role_penalty(p.ruolo, pos), -backup.get(p.nome, 0), -p.ovr))
+
+    def _minutes_cap(self) -> int:
+        """A rotation player's target cap this season (CONFIG.COACHING.MINUTES_CAP_BY_YEAR), higher in the playoffs."""
+        year = getattr(self, 'anno_corrente', 2002)
+        cap = next(cap for last, cap in CONFIG.COACHING.MINUTES_CAP_BY_YEAR if year <= last)
+        if getattr(self, 'playoff_state', None) in ["QF", "SF", "CF", "FINALS"]:
+            cap += CONFIG.COACHING.PLAYOFF_MINUTES_EXTRA
+        return cap
 
     def imposta_rotazioni_stagione(self, force_user=False, squadre=None):
         """### REWORK v17.0: Hierarchical rotation logic. ###
@@ -3215,6 +3273,7 @@ class Tournament:
             is_developing = stato_squadra in ["Rebuilding", "Mediocre", "Rising Star"]
             
             valutazioni_rotazione = {}
+            bonus_sviluppo_per = {}
             for p in roster_sano:
                 bonus_sviluppo = 0
                 # FIX: In playoff, NO development bonus — only the best players play
@@ -3226,46 +3285,30 @@ class Tournament:
                         # Contender: little room
                         bonus_sviluppo = min(3, (p.potenziale - p.ovr) * 0.15)
                 valutazioni_rotazione[p.nome] = p.ovr + bonus_sviluppo
+                bonus_sviluppo_per[p.nome] = bonus_sviluppo
 
             # We use a power to create a clear separation. Perceived OVR is used here.
             punteggi_importanza = {p.nome: valutazioni_rotazione[p.nome] ** 3.5 for p in roster_sano}
             
-            # 2. Determine the actual rotation (Starters by position + Best bench players)
-            posizioni = ['PG', 'SG', 'SF', 'PF', 'C']
+            # 2. Determine the actual rotation: the starting five (core/lineup.py, the same picker as the pre-game
+            # lineup, so the starters are the players with starter minutes) + the best bench players.
+            # It used to take one starter per natural role, while the game started the best positional fit: two
+            # strong SGs meant one on the bench with sixth-man minutes who then started at PG anyway.
             custom_lineup = getattr(squadra, 'user_custom_lineup', None)
             if custom_lineup:
                 custom_lineup = normalize_role_keys(custom_lineup)
-            titolari = []
-            used_ids = set()
-            
-            # If the user has set a specific lineup, use it
+            locked = {}
             if custom_lineup:
-                for pos in posizioni:
-                    pname = custom_lineup.get(pos)
-                    cand = next((p for p in roster_sano if p.nome == pname and id(p) not in used_ids), None)
-                    if cand:
-                        titolari.append(cand)
-                        used_ids.add(id(cand))
-            
-            # For the remaining positions, find the best candidate by role
-            for pos in posizioni:
-                if len(titolari) < 5 and pos not in [normalize_role(getattr(t, 'ruolo', '')) for t in titolari]:
-                    cands = [p for p in roster_sano if id(p) not in used_ids and normalize_role(p.ruolo) == pos]
-                    cand = max(cands, key=lambda p: valutazioni_rotazione[p.nome], default=None)
-                    if not cand:
-                        avail = [p for p in roster_sano if id(p) not in used_ids]
-                        if avail:
-                            cand = max(avail, key=lambda p: (valutazioni_rotazione[p.nome] - POSITION_COMPATIBILITY_PENALTY.get(p.ruolo, {}).get(pos, 0)))
-                    if cand:
-                        titolari.append(cand)
-                        used_ids.add(id(cand))
-            
-            # Failsafe in case there are fewer than 5 healthy players
-            while len(titolari) < min(5, len(roster_sano)):
-                cand = max([p for p in roster_sano if id(p) not in used_ids], key=lambda p: valutazioni_rotazione[p.nome])
-                titolari.append(cand)
-                used_ids.add(id(cand))
-            
+                for pos, pname in custom_lineup.items():
+                    cand = next((p for p in roster_sano if p.nome == pname), None)
+                    if cand and cand not in locked.values():
+                        locked[pos] = cand
+            five = pick_starting_five(roster_sano, locked=locked,
+                                      score=lambda p, pos: fit_score(p, pos) + bonus_sviluppo_per[p.nome])
+            titolari = list(five.values())
+            used_ids = {id(p) for p in titolari}
+            squadra.planned_lineup = {pos: p.nome for pos, p in five.items()}
+
             # Determine the rotation size (8 in the playoffs, 9 in the regular season)
             rot_target_size = 9
             if is_playoff_context and squadra.coach:
@@ -3280,10 +3323,7 @@ class Tournament:
             if not rotazione_effettiva: continue
 
             # 3. Distribute the total 240 minutes based on the importance "shares"
-            year = getattr(self, 'anno_corrente', 2002)
-            minutes_cap = next(cap for last, cap in CONFIG.COACHING.MINUTES_CAP_BY_YEAR if year <= last)
-            if is_playoff_context:
-                minutes_cap += CONFIG.COACHING.PLAYOFF_MINUTES_EXTRA
+            minutes_cap = self._minutes_cap()
             somma_punteggi = sum(punteggi_importanza[p.nome] for p in rotazione_effettiva)
             
             if somma_punteggi == 0: continue
@@ -3368,7 +3408,9 @@ class Tournament:
         self._calcola_defensive_player_of_the_year()
         self.sesto_uomo = self._calcola_sesto_uomo()
         self.all_nba_teams = self._calcola_all_nba_teams()
-        self.all_defensive_team = self._calcola_all_defensive_team()
+        all_defensive = self._calcola_all_defensive_teams()
+        self.all_defensive_team = all_defensive[0] if all_defensive else []
+        self.all_defensive_team_2nd = all_defensive[1] if len(all_defensive) > 1 else []
         self.all_rookie_team = self._calcola_all_rookie_team()
         self.rookie_of_the_year = self._calcola_rookie_of_the_year()
         self.most_improved_player = self._calcola_most_improved_player()
@@ -3385,6 +3427,7 @@ class Tournament:
             "all_nba_2nd": [p.nome for p in self.all_nba_teams[1]] if len(getattr(self, 'all_nba_teams', [])) > 1 else [],
             "all_nba_3rd": [p.nome for p in self.all_nba_teams[2]] if len(getattr(self, 'all_nba_teams', [])) > 2 else [],
             "all_defensive": [p.nome for p in getattr(self, 'all_defensive_team', [])],
+            "all_defensive_2nd": [p.nome for p in getattr(self, 'all_defensive_team_2nd', [])],
             "all_rookie": [p.nome for p in getattr(self, 'all_rookie_team', [])],
             "roy": self.rookie_of_the_year.nome if self.rookie_of_the_year else None,
             "mip": self.most_improved_player.nome if self.most_improved_player else None
@@ -3392,97 +3435,244 @@ class Tournament:
     def _calcola_sesto_uomo(self) -> Optional[Giocatore]:
         """
         Calculates the Sixth Man of the Year.
-        Eligibility: >50 games played, <25.0 minutes per game.
+        Eligibility: CONFIG.AWARDS.SIXTH_MAN_MIN_GP games under SIXTH_MAN_MAX_MPG minutes a game.
         Evaluates scoring, playmaking, and efficiency off the bench.
         """
+        cfg = CONFIG.AWARDS
         candidati = []
         for squadra in self.squadre:
             for giocatore in squadra.roster:
                 stats = giocatore.season_stats
-                if stats.partite_giocate >= 50:
+                if stats.partite_giocate >= cfg.SIXTH_MAN_MIN_GP:
                     minuti_medi = stats.minuti_giocati / stats.partite_giocate
-                    if minuti_medi < 25.0:
+                    if minuti_medi < cfg.SIXTH_MAN_MAX_MPG:
                         candidati.append(giocatore)
-        
+
         if not candidati:
             return None
 
         def sesto_uomo_score(g: Giocatore) -> float:
             st = g.season_stats
             pg = st.partite_giocate or 1
-            return (st.punti / pg) + ((st.assist / pg) * 1.2) + ((st.rimbalzi / pg) * 0.8) + ((st.steals / pg) * 1.2)
+            return (st.punti + st.assist * cfg.SIXTH_MAN_AST_WEIGHT + st.rimbalzi * cfg.SIXTH_MAN_REB_WEIGHT
+                    + st.steals * cfg.SIXTH_MAN_STL_WEIGHT) / pg
 
         return max(candidati, key=sesto_uomo_score, default=None)
 
-    def _calcola_all_nba_teams(self) -> List[List[Giocatore]]:
-        """
-        Positionless All-NBA Teams (1st, 2nd, 3rd) based on MVP composite score.
-        """
-        tutti_giocatori = [p for s in self.squadre for p in s.roster if p.season_stats.partite_giocate >= 60]
-        if not tutti_giocatori:
+    def _award_eligible(self) -> List[Giocatore]:
+        """Players with CONFIG.AWARDS.AWARD_MIN_GP games: the pool for MVP, DPOY, All-League and All-Defensive."""
+        return [p for s in self.squadre for p in s.roster if p.season_stats.partite_giocate >= CONFIG.AWARDS.AWARD_MIN_GP]
+
+    def _season_impact(self) -> Dict[str, Dict[str, float]]:
+        """Name -> this season's BPM / VORP / Win Shares (core/analytics_view.season_impact); {} without box scores."""
+        from core.analytics_view import season_impact
+        return season_impact(getattr(self, 'box_scores', None) or {}, [p.nome for s in self.squadre for p in s.roster])
+
+    @staticmethod
+    def _season_pace(p: Giocatore) -> float:
+        """SEASON_GAMES over the games his team has played: puts season totals on a full-season pace."""
+        games = (p.squadra.vittorie + p.squadra.sconfitte) if getattr(p, 'squadra', None) else 0
+        return CONFIG.ANALYTICS.SEASON_GAMES / games if games else 1.0
+
+    def _mvp_scorer(self, impact=None):
+        """MVP and All-League score before voter fatigue (CONFIG.AWARDS.MVP_*): VORP and Win Shares on a full-season
+        pace plus a little scoring, times the team's record. A player with no impact numbers (a name on two rosters)
+        scores 0; with no box scores at all the old per-game formula (_mvp_raw_score) runs."""
+        cfg = CONFIG.AWARDS
+        impact = self._season_impact() if impact is None else impact
+        if not impact:
+            return self._mvp_raw_score
+
+        def score(p: Giocatore) -> float:
+            m = impact.get(p.nome)
+            if not m:
+                return 0.0
+            st = p.season_stats
+            pace = self._season_pace(p)
+            ppg = st.punti / (st.partite_giocate or 1)
+            individual = max(0.0, cfg.MVP_VORP_WEIGHT * m['vorp'] * pace + cfg.MVP_WS_WEIGHT * m['ws'] * pace
+                             + cfg.MVP_PPG_WEIGHT * ppg)
+            tot_g = (p.squadra.vittorie + p.squadra.sconfitte) or 1
+            return individual * (cfg.MVP_WIN_BASE + p.squadra.vittorie / tot_g * cfg.MVP_WIN_WEIGHT)
+        return score
+
+    def _mvp_votes(self, players, impact=None):
+        """The MVP vote: the MVP score times voter fatigue (back-to-back, three-peat, career MVPs)."""
+        cfg = CONFIG.AWARDS
+        last_mvp, two_ago_mvp, career_mvps = self._award_winner_history("mvp", "MVP", players)
+        raw = self._mvp_scorer(impact)
+
+        def vote(p: Giocatore) -> float:
+            fatigue = 1.0
+            # Back-to-back: whoever won last year has to clear a higher bar; a three-peat is rarer still
+            if p.nome == last_mvp:
+                fatigue -= cfg.MVP_FATIGUE_REPEAT
+                if p.nome == two_ago_mvp:
+                    fatigue -= cfg.MVP_FATIGUE_THREE_PEAT
+            # Soft fatigue for many MVPs in a career (new faces win with equal seasons)
+            fatigue -= min(cfg.MVP_FATIGUE_CAREER_MAX, career_mvps.get(p.nome, 0) * cfg.MVP_FATIGUE_CAREER_EACH)
+            return raw(p) * max(cfg.MVP_FATIGUE_FLOOR, fatigue)
+        return vote
+
+    def _dpoy_votes(self, players, impact=None, season_mvp=None):
+        """The DPOY vote: the defense score times voter fatigue, and DPOY_MVP_SHARE of it for the season's MVP."""
+        cfg = CONFIG.AWARDS
+        last_dpoy, two_ago_dpoy, career_dpoy = self._award_winner_history("dpoy", "DPOY", players)
+        score = self._defense_award_scorer(impact)
+
+        def vote(p: Giocatore) -> float:
+            fatigue = 1.0
+            if p.nome == last_dpoy:
+                fatigue -= cfg.DPOY_FATIGUE_REPEAT
+                if p.nome == two_ago_dpoy:
+                    fatigue -= cfg.DPOY_FATIGUE_THREE_PEAT
+            fatigue -= min(cfg.DPOY_FATIGUE_CAREER_MAX, career_dpoy.get(p.nome, 0) * cfg.DPOY_FATIGUE_CAREER_EACH)
+            mvp_share = cfg.DPOY_MVP_SHARE if season_mvp is not None and p is season_mvp else 1.0
+            return score(p) * max(cfg.DPOY_FATIGUE_FLOOR, fatigue) * mvp_share
+        return vote
+
+    @staticmethod
+    def _race_odds(scores, progress):
+        """Odds (percent, summing to 100) of each vote winning: softmax of vote / leader's vote, sharper as the season
+        goes on (CONFIG.AWARDS.RACE_SHARPNESS_*)."""
+        cfg = CONFIG.AWARDS
+        if not scores:
             return []
+        k = cfg.RACE_SHARPNESS_START + (cfg.RACE_SHARPNESS_END - cfg.RACE_SHARPNESS_START) * min(1.0, max(0.0, progress))
+        top = max(scores)
+        if top <= 0:
+            return [round(100.0 / len(scores), 1)] * len(scores)
+        weights = [math.exp(k * (s / top - 1.0)) for s in scores]
+        total = sum(weights)
+        return [round(100.0 * w / total, 1) for w in weights]
 
-        def mvp_score(g: Giocatore) -> float:
-            st = g.season_stats
-            pg = st.partite_giocate or 1
-            ppg = st.punti / pg
-            rpg = st.rimbalzi / pg
-            apg = st.assist / pg
-            spg = st.steals / pg
-            bpg = st.blocks / pg
-            topg = st.turnover / pg
-            tot_g = (g.squadra.vittorie + g.squadra.sconfitte) or 1
-            win_pct = g.squadra.vittorie / tot_g
-            raw_stat = ppg + (rpg * 1.15) + (apg * 1.35) + (spg * 1.5) + (bpg * 1.5) - (topg * 1.1)
-            return raw_stat * (0.8 + win_pct * 0.6)
+    def award_race(self) -> Dict[str, Any]:
+        """MVP and DPOY race for the Awards page and the news: the top CONFIG.AWARDS.RACE_CANDIDATES votes (the same
+        _mvp_votes / _dpoy_votes the season-end awards use, the DPOY discount on the race's MVP leader) with their
+        odds. Empty lists before the first games, without box scores and once the awards are announced."""
+        cfg = CONFIG.AWARDS
+        season_games = CONFIG.ANALYTICS.SEASON_GAMES
+        played = [s.vittorie + s.sconfitte for s in self.squadre]
+        team_games = sum(played) / len(played) if played else 0.0
+        progress = min(1.0, team_games / season_games) if season_games else 0.0
+        announced = getattr(self, 'regular_season_mvp', None) is not None
+        out = {'progress': round(progress, 3), 'team_games': round(team_games, 1), 'season_games': season_games,
+               'announced': announced, 'mvp': [], 'dpoy': []}
+        if announced or not team_games:
+            return out
+        impact = self._season_impact()
+        floor = max(1, round(cfg.AWARD_MIN_GP * progress))
+        eligible = [p for s in self.squadre for p in s.roster
+                    if p.season_stats.partite_giocate >= floor and p.nome in impact]
+        if not eligible:
+            return out
+        user = self.squadra_giocatore.nome if getattr(self, 'squadra_giocatore', None) else None
+        mvp_vote = self._mvp_votes(eligible, impact)
+        mvp_ranked = sorted(eligible, key=mvp_vote, reverse=True)[:cfg.RACE_CANDIDATES]
+        dpoy_vote = self._dpoy_votes(eligible, impact, mvp_ranked[0])
+        dpoy_ranked = sorted(eligible, key=dpoy_vote, reverse=True)[:cfg.RACE_CANDIDATES]
+        out['mvp'] = self._race_rows(mvp_ranked, mvp_vote, impact, progress, user, defense=False)
+        out['dpoy'] = self._race_rows(dpoy_ranked, dpoy_vote, impact, progress, user, defense=True)
+        return out
 
-        classifica_generale = sorted(tutti_giocatori, key=mvp_score, reverse=True)
-        
-        if len(classifica_generale) < 15:
-            main_log.warning("There are not enough eligible players to form 3 All-NBA teams.")
-        
-        primo_quintetto = classifica_generale[0:5]
-        secondo_quintetto = classifica_generale[5:10]
-        terzo_quintetto = classifica_generale[10:15]
-        
+    def _race_rows(self, ranked, vote, impact, progress, user, defense):
+        """Table rows of one race: who, record, the numbers behind the vote, the vote and the odds."""
+        votes = [vote(p) for p in ranked]
+        odds = self._race_odds(votes, progress)
+        rows = []
+        for i, (p, v, o) in enumerate(zip(ranked, votes, odds)):
+            st, m, team = p.season_stats, impact.get(p.nome) or {}, p.squadra
+            gp = st.partite_giocate or 1
+            team_gp = (team.vittorie + team.sconfitte) or 1
+            row = {'rank': i + 1, 'name': p.nome, 'team': team.nome, 'pos': p.ruolo,
+                   'record': f"{team.vittorie}-{team.sconfitte}", 'gp': st.partite_giocate,
+                   'score': round(v, 2), 'odds': o, 'is_user_team': team.nome == user}
+            if defense:
+                row.update({'spg': round(st.steals / gp, 1), 'bpg': round(st.blocks / gp, 1),
+                            'drpg': round(max(0, st.rimbalzi - (st.oreb or 0)) / gp, 1),
+                            'dbpm': round(m.get('dbpm', 0.0), 1), 'dws': round(m.get('dws', 0.0), 1),
+                            'team_oppg': round(team.punti_subiti_stagione / team_gp, 1)})
+            else:
+                tsa = 2 * (st.tiri_tentati_2 + st.tiri_tentati_3 + CONFIG.ANALYTICS.FTA_WEIGHT * st.tiri_liberi_tentati)
+                row.update({'ppg': round(st.punti / gp, 1), 'rpg': round(st.rimbalzi / gp, 1),
+                            'apg': round(st.assist / gp, 1),
+                            'ts_pct': round(100.0 * st.punti / tsa, 1) if tsa else None,
+                            'bpm': round(m.get('bpm', 0.0), 1), 'vorp': round(m.get('vorp', 0.0), 1),
+                            'ws': round(m.get('ws', 0.0), 1)})
+            rows.append(row)
+        return rows
+
+    def _maybe_award_race_news(self) -> None:
+        """A race piece the first day the league's mean team games reach each CONFIG.AWARDS.RACE_NEWS_GAMES value
+        (done moments in award_race_news_done, saved; reset with the box scores at each new season)."""
+        played = [s.vittorie + s.sconfitte for s in self.squadre]
+        mean = sum(played) / len(played) if played else 0.0
+        done = getattr(self, 'award_race_news_done', None)
+        if done is None:
+            done = self.award_race_news_done = []
+        due = [g for g in CONFIG.AWARDS.RACE_NEWS_GAMES if mean >= g and g not in done]
+        if not due:
+            return
+        from core.news_generator import generate_award_race_news
+        if generate_award_race_news(self.award_race(), season=self.season_number):
+            done.extend(due)   # one piece even when a long sim passes two moments at once
+
+    @staticmethod
+    def _mvp_raw_score(p: Giocatore) -> float:
+        """The old MVP score, used only without box scores: per-game box score times the team's record."""
+        cfg = CONFIG.AWARDS
+        st = p.season_stats
+        pg = st.partite_giocate or 1
+        raw_stat = (st.punti * cfg.MVP_PTS_WEIGHT + st.rimbalzi * cfg.MVP_REB_WEIGHT + st.assist * cfg.MVP_AST_WEIGHT
+                    + st.steals * cfg.MVP_STL_WEIGHT + st.blocks * cfg.MVP_BLK_WEIGHT
+                    - st.turnover * cfg.MVP_TOV_WEIGHT) / pg
+        tot_g = (p.squadra.vittorie + p.squadra.sconfitte) or 1
+        return raw_stat * (cfg.MVP_WIN_BASE + p.squadra.vittorie / tot_g * cfg.MVP_WIN_WEIGHT)
+
+    def _all_teams(self, ranked: List[Giocatore], count: int, first_team_lock=None) -> List[List[Giocatore]]:
+        """`count` teams of five from players ranked best first. Before CONFIG.ERA.POSITIONLESS_ALL_TEAMS_START_YEAR
+        each team takes CONFIG.AWARDS.ALL_TEAM_SLOTS (two guards, two forwards, a center; a short group is filled
+        with the best player left), from then on the next five. `first_team_lock` (the MVP or the DPOY) always makes
+        the first team: voter fatigue can rank him below players of his position on the plain score."""
+        if first_team_lock is not None and any(p is first_team_lock for p in ranked):
+            ranked = [first_team_lock] + [p for p in ranked if p is not first_team_lock]
+        if len(ranked) < count * 5:
+            main_log.warning(f"Only {len(ranked)} eligible players for {count} award teams of five.")
+        year = getattr(self, 'anno_corrente', CONFIG.ERA.START_YEAR)
+        if year >= CONFIG.ERA.POSITIONLESS_ALL_TEAMS_START_YEAR:
+            return [team for team in (ranked[i * 5:(i + 1) * 5] for i in range(count)) if team]
+        left = list(ranked)
         teams = []
-        if primo_quintetto: teams.append(primo_quintetto)
-        if secondo_quintetto: teams.append(secondo_quintetto)
-        if terzo_quintetto: teams.append(terzo_quintetto)
-        
+        for _ in range(count):
+            team = []
+            for roles, places in CONFIG.AWARDS.ALL_TEAM_SLOTS:
+                team.extend([p for p in left if p.ruolo in roles][:places])
+                taken = {id(p) for p in team}
+                left = [p for p in left if id(p) not in taken]
+            while len(team) < 5 and left:
+                team.append(left.pop(0))
+            if team:
+                teams.append(team)
         return teams
 
-    def _calcola_all_defensive_team(self) -> List[Giocatore]:
-        tutti_giocatori = [p for s in self.squadre for p in s.roster if p.season_stats.partite_giocate >= 60]
+    def _calcola_all_nba_teams(self) -> List[List[Giocatore]]:
+        """All-League teams (1st, 2nd, 3rd) on the MVP score without fatigue; the MVP is always on the first."""
+        tutti_giocatori = self._award_eligible()
         if not tutti_giocatori:
             return []
+        ranked = sorted(tutti_giocatori, key=self._mvp_scorer(), reverse=True)
+        return self._all_teams(ranked, CONFIG.AWARDS.ALL_LEAGUE_TEAMS, getattr(self, 'regular_season_mvp', None))
 
-        def def_metric(g: Giocatore) -> float:
-            st = g.season_stats
-            pg = st.partite_giocate or 1
-            spg = st.steals / pg
-            bpg = st.blocks / pg
-            drpg = (st.rimbalzi * 0.7) / pg
-            def_iq = getattr(g.abilita, 'defensive_iq_rating', 70)
-            int_def = getattr(g.abilita, 'interior_defense_rating', 70)
-            per_def = getattr(g.abilita, 'perimeter_defense_rating', 70)
-            rating_bonus = (def_iq * 0.05) + (max(int_def, per_def) * 0.05)
-            tot_g = (g.squadra.vittorie + g.squadra.sconfitte) or 1
-            win_pct = g.squadra.vittorie / tot_g
-            return ((spg * 2.2) + (bpg * 2.5) + (drpg * 0.5) + rating_bonus) * (0.85 + win_pct * 0.3)
-
-        guards = sorted([p for p in tutti_giocatori if p.ruolo in ['PG', 'SG']], key=def_metric, reverse=True)
-        forwards = sorted([p for p in tutti_giocatori if p.ruolo in ['SF', 'PF']], key=def_metric, reverse=True)
-        centers = sorted([p for p in tutti_giocatori if p.ruolo == 'C'], key=def_metric, reverse=True)
-        
-        team = []
-        if len(guards) >= 2: team.extend(guards[:2])
-        if len(forwards) >= 2: team.extend(forwards[:2])
-        if len(centers) >= 1: team.extend(centers[:1])
-        if len(team) < 5:
-            remaining = [p for p in tutti_giocatori if p not in team]
-            team.extend(sorted(remaining, key=def_metric, reverse=True)[:5 - len(team)])
-        return team
+    def _calcola_all_defensive_teams(self) -> List[List[Giocatore]]:
+        """All-Defensive teams (1st, 2nd) on the DPOY score without voter fatigue or the MVP discount; the DPOY is
+        always on the first. They had their own older formula (all rebounds, a +-15% record, no team defense), so
+        the DPOY could miss them."""
+        tutti_giocatori = self._award_eligible()
+        if not tutti_giocatori:
+            return []
+        ranked = sorted(tutti_giocatori, key=self._defense_award_scorer(), reverse=True)
+        return self._all_teams(ranked, CONFIG.AWARDS.ALL_DEFENSIVE_TEAMS,
+                               getattr(self, 'defensive_player_of_the_year', None))
 
     def _calcola_stat_score_rookie(self, p: Giocatore) -> float:
         """
@@ -3507,12 +3697,12 @@ class Tournament:
 
     def _calcola_all_rookie_team(self) -> List[Giocatore]:
         """Selects the 5 best rookies based solely on pure individual statistics."""
-        rookies = [p for s in self.squadre for p in s.roster if getattr(p, 'is_rookie', False) and p.season_stats.partite_giocate >= 40]
+        rookies = [p for s in self.squadre for p in s.roster if getattr(p, 'is_rookie', False) and p.season_stats.partite_giocate >= CONFIG.AWARDS.ROOKIE_MIN_GP]
         return sorted(rookies, key=self._calcola_stat_score_rookie, reverse=True)[:5]
 
     def _calcola_rookie_of_the_year(self) -> Optional[Giocatore]:
         """Selects the Rookie of the Year based solely on pure individual statistics (zero team-win weight)."""
-        rookies = [p for s in self.squadre for p in s.roster if getattr(p, 'is_rookie', False) and p.season_stats.partite_giocate >= 40]
+        rookies = [p for s in self.squadre for p in s.roster if getattr(p, 'is_rookie', False) and p.season_stats.partite_giocate >= CONFIG.AWARDS.ROOKIE_MIN_GP]
         if not rookies:
             return None
         return max(rookies, key=self._calcola_stat_score_rookie, default=None)
@@ -4281,6 +4471,10 @@ class Tournament:
             return day
 
         # Daily routines
+        try:
+            self._maybe_award_race_news()
+        except Exception:
+            main_log.warning("Award race news skipped", exc_info=True)
         self.check_and_generate_trade_block_offer()
         self.avanza_scouting_giornata()
         self.aggiorna_draft_stock_giornata()
@@ -4774,45 +4968,10 @@ class Tournament:
             squadra.coach.job_security = max(0.0, min(100.0, squadra.coach.job_security + change))
 
     def _calcola_mvp_regular_season(self):
-        tutti_giocatori = [p for s in self.squadre for p in s.roster if p.season_stats.partite_giocate >= 60]
+        """MVP: the best MVP vote (_mvp_votes) among the eligible players."""
+        tutti_giocatori = self._award_eligible()
         if not tutti_giocatori: self.regular_season_mvp = None; return
-
-        # --- VOTER FATIGUE RECOVERY & HISTORY CHECK ---
-        last_season_mvp, two_seasons_ago_mvp, career_mvp_counts = self._award_winner_history(
-            "mvp", "MVP", tutti_giocatori)
-
-        def mvp_metric(p: Giocatore) -> float:
-            st = p.season_stats
-            pg = st.partite_giocate or 1
-            ppg = st.punti / pg
-            rpg = st.rimbalzi / pg
-            apg = st.assist / pg
-            spg = st.steals / pg
-            bpg = st.blocks / pg
-            topg = st.turnover / pg
-            tot_g = (p.squadra.vittorie + p.squadra.sconfitte) or 1
-            win_pct = p.squadra.vittorie / tot_g
-            raw_stat = ppg + (rpg * 1.15) + (apg * 1.35) + (spg * 1.5) + (bpg * 1.5) - (topg * 1.1)
-            
-            # --- APPLYING VOTER FATIGUE ---
-            fatigue_mult = 1.0
-            # Back-to-back: whoever won last year has to clear a higher bar
-            if p.nome == last_season_mvp:
-                fatigue_mult -= 0.09 # -9%
-                # Three-peat attempt: storicamente rarissimo (solo Russell, Wilt, Bird)
-                if p.nome == two_seasons_ago_mvp:
-                    fatigue_mult -= 0.11 # Additional -11% (total -20%)
-            
-            # Soft fatigue for too many MVPs won in a career (favors new faces with equal performance)
-            prior_mvps = career_mvp_counts.get(p.nome, 0)
-            if prior_mvps > 0:
-                discount = min(0.06, prior_mvps * 0.015)
-                fatigue_mult -= discount
-
-            fatigue_mult = max(0.75, fatigue_mult)
-            return raw_stat * (0.8 + win_pct * 0.6) * fatigue_mult
-
-        self.regular_season_mvp = max(tutti_giocatori, key=mvp_metric)
+        self.regular_season_mvp = max(tutti_giocatori, key=self._mvp_votes(tutti_giocatori, self._season_impact()))
     
     def _calcola_most_improved_player(self) -> Optional[Giocatore]:
         """
@@ -4823,7 +4982,7 @@ class Tournament:
         """
         cfg = CONFIG.AWARDS
         mvp = getattr(self, 'regular_season_mvp', None)
-        tutti_giocatori = [p for s in self.squadre for p in s.roster if p.season_stats.partite_giocate >= 60
+        tutti_giocatori = [p for s in self.squadre for p in s.roster if p.season_stats.partite_giocate >= cfg.AWARD_MIN_GP
                            and p is not mvp and not getattr(p, 'is_rookie', False)
                            and p.season_stats.minuti_giocati / p.season_stats.partite_giocate >= cfg.MIP_MIN_MPG]
         if not tutti_giocatori: return None
@@ -4896,16 +5055,22 @@ class Tournament:
         return last_winner, two_ago_winner, career_counts
 
     def _calcola_defensive_player_of_the_year(self):
-        """DPOY: stocks, defensive rebounds and defensive ratings, times the team's record and its defense (points
-        allowed against the league), with voter fatigue like the MVP and a small discount for the season's MVP. It
-        had no fatigue, a record worth +-4% and rebounds worth so much that one center won 14 in a row on a .500
-        team (CONFIG.AWARDS.DPOY_*)."""
-        cfg = CONFIG.AWARDS
-        tutti_giocatori = [p for s in self.squadre for p in s.roster if p.season_stats.partite_giocate >= 60]
+        """DPOY: the best DPOY vote (_dpoy_votes: defense score, voter fatigue like the MVP, a small discount for the
+        season's MVP). The defense score once had no fatigue and rebounds worth so much that one center won 14 in a
+        row on a .500 team (CONFIG.AWARDS.DPOY_*)."""
+        tutti_giocatori = self._award_eligible()
         if not tutti_giocatori: self.defensive_player_of_the_year = None; return
-
-        last_dpoy, two_ago_dpoy, career_dpoy = self._award_winner_history("dpoy", "DPOY", tutti_giocatori)
         season_mvp = getattr(self, 'regular_season_mvp', None)   # set just before (_calcola_mvp_regular_season)
+        self.defensive_player_of_the_year = max(
+            tutti_giocatori, key=self._dpoy_votes(tutti_giocatori, self._season_impact(), season_mvp))
+
+    def _defense_award_scorer(self, impact=None):
+        """The DPOY and All-Defensive score before voter fatigue (CONFIG.AWARDS.DPOY_*): Defensive Win Shares on a
+        full-season pace, DBPM and a small reputation term, times the team's record and its points allowed against
+        the league. A player with no impact numbers scores 0; with no box scores at all the old stocks-and-rebounds
+        formula runs."""
+        cfg = CONFIG.AWARDS
+        impact = self._season_impact() if impact is None else impact
 
         def allowed_per_game(s):
             gp = (s.vittorie + s.sconfitte) or 0
@@ -4913,7 +5078,7 @@ class Tournament:
         allowed = [a for a in (allowed_per_game(s) for s in self.squadre) if a]
         league_allowed = sum(allowed) / len(allowed) if allowed else None
 
-        def dpoy_metric(p: Giocatore) -> float:
+        def score(p: Giocatore) -> float:
             st = p.season_stats
             pg = st.partite_giocate or 1
             spg = st.steals / pg
@@ -4922,8 +5087,15 @@ class Tournament:
             def_iq = getattr(p.abilita, 'defensive_iq_rating', 70)
             int_def = getattr(p.abilita, 'interior_defense_rating', 70)
             per_def = getattr(p.abilita, 'perimeter_defense_rating', 70)
-            rating_bonus = (def_iq * 0.05) + (max(int_def, per_def) * 0.05)
-            raw = (spg * cfg.DPOY_STEAL_WEIGHT) + (bpg * cfg.DPOY_BLOCK_WEIGHT) + (drpg * cfg.DPOY_DREB_WEIGHT) + rating_bonus
+            if impact:
+                m = impact.get(p.nome)
+                if not m:
+                    return 0.0
+                raw = max(0.0, cfg.DPOY_DWS_WEIGHT * m['dws'] * self._season_pace(p) + cfg.DPOY_DBPM_WEIGHT * m['dbpm']
+                          + cfg.DPOY_REPUTATION_WEIGHT * (def_iq + max(int_def, per_def)))
+            else:
+                rating_bonus = (def_iq + max(int_def, per_def)) * cfg.DPOY_RATING_WEIGHT
+                raw = (spg * cfg.DPOY_STEAL_WEIGHT) + (bpg * cfg.DPOY_BLOCK_WEIGHT) + (drpg * cfg.DPOY_DREB_WEIGHT) + rating_bonus
 
             tot_g = (p.squadra.vittorie + p.squadra.sconfitte) or 1
             win_pct = p.squadra.vittorie / tot_g
@@ -4931,17 +5103,10 @@ class Tournament:
             team_allowed = allowed_per_game(p.squadra)
             if league_allowed and team_allowed:
                 team_mult *= 1.0 + (league_allowed / team_allowed - 1.0) * cfg.DPOY_TEAM_DEFENSE_WEIGHT
+            return raw * team_mult
 
-            fatigue = 1.0
-            if p.nome == last_dpoy:
-                fatigue -= cfg.DPOY_FATIGUE_REPEAT
-                if p.nome == two_ago_dpoy:
-                    fatigue -= cfg.DPOY_FATIGUE_THREE_PEAT
-            fatigue -= min(cfg.DPOY_FATIGUE_CAREER_MAX, career_dpoy.get(p.nome, 0) * cfg.DPOY_FATIGUE_CAREER_EACH)
-            mvp_share = cfg.DPOY_MVP_SHARE if p is season_mvp else 1.0
-            return raw * team_mult * max(cfg.DPOY_FATIGUE_FLOOR, fatigue) * mvp_share
+        return score
 
-        self.defensive_player_of_the_year = max(tutti_giocatori, key=dpoy_metric)
     def _calcola_mvp_finali(self, campione, finalista):
         candidati = [p for p in campione.roster if p.playoff_stats.partite_giocate > 0]
         if not candidati: self.finals_mvp = None; return
@@ -5799,6 +5964,7 @@ def run_full_season_cycle(torneo: 'Tournament'):
     torneo._fade_rivalries()
     torneo.season_number += 1
     torneo.box_scores = {}  # as the server's new-season step does: last season's games must not count in the next one
+    torneo.award_race_news_done = []
     torneo._gestisci_crescita_economica() # type: ignore
     checkpoint_new_season(torneo)  # GMs age; team plans reviewed (the champion is still known here)
     
@@ -5837,6 +6003,7 @@ def run_full_season_cycle(torneo: 'Tournament'):
     torneo.gm_of_the_year = None
     torneo.all_nba_teams = []
     torneo.all_defensive_team = []
+    torneo.all_defensive_team_2nd = []
     torneo.all_rookie_team = []
     
     # Reset All-Star Weekend data
@@ -6062,6 +6229,14 @@ def setup_simulation(league_settings: Optional[Dict[str, Any]] = None,
     ensure_season_marks(torneo, torneo.front_office)
     return torneo
 
+def player_growth_outlook(player: Giocatore) -> Optional[dict]:
+    """core.growth.growth_outlook on his team's games played so far (Development, Minutes)."""
+    team = getattr(player, 'squadra', None)
+    team_games = (getattr(team, 'vittorie', 0) + getattr(team, 'sconfitte', 0)) if team else 0
+    torneo = getattr(team, 'torneo', None) if team else None
+    return growth_outlook(player, team_games, league_season_scales(torneo) if torneo else None)
+
+
 def _get_player_details(player: Giocatore) -> dict:
     from dataclasses import asdict
     pg_rs = player.season_stats.partite_giocate or 1
@@ -6097,6 +6272,7 @@ def _get_player_details(player: Giocatore) -> dict:
     return {
         "id": player.nome.replace(" ", "-").lower(),
         "nome": player.nome,
+        "growth_outlook": player_growth_outlook(player),
         "squadra": player.squadra.nome if player.squadra else "Free Agent",
         "ruolo": player.ruolo,
         "ruolo_secondario": getattr(player, 'ruolo_secondario', None),
@@ -6151,14 +6327,22 @@ def _get_player_details(player: Giocatore) -> dict:
     }
 
 def team_future_picks(torneo: 'Tournament', squadra) -> list:
-    """The next five drafts for one team: picks it holds (own or via others) and its own picks held by others."""
+    """The next five drafts for one team: picks it holds (own or via others) and its own picks held by others.
+
+    After the draft (until the new season ages the table) year 1 is spent: the folders start at year 2, and the
+    fifth one, not in the table yet, holds the team's own two picks as the new season will give them."""
+    from core.runtime_state import first_open_pick_year
+    first = first_open_pick_year()
     future_picks = []
-    for pick_year in range(1, 6):
+    for pick_year in range(first, first + 5):
         starting_year = getattr(torneo, 'starting_year', 2025)
         draft_year = starting_year + torneo.season_number + pick_year - 1
-        
+        year_table = torneo.pick_ownership.get(pick_year)
+        if year_table is None and pick_year > 5:
+            year_table = {f"R1-{squadra.nome}": squadra.nome, f"R2-{squadra.nome}": squadra.nome}
+
         owned_picks = []
-        for pick_key, owner in torneo.pick_ownership.get(pick_year, {}).items():
+        for pick_key, owner in (year_table or {}).items():
             if owner == squadra.nome:
                 parts = pick_key.split("-", 1)
                 rnd = parts[0]
@@ -6175,7 +6359,7 @@ def team_future_picks(torneo: 'Tournament', squadra) -> list:
         traded_picks = []
         for rnd in ["R1", "R2"]:
             pick_key = f"{rnd}-{squadra.nome}"
-            current_owner = torneo.pick_ownership.get(pick_year, {}).get(pick_key)
+            current_owner = (year_table or {}).get(pick_key)
             if current_owner and current_owner != squadra.nome:
                 prot = torneo.pick_protections.get(pick_year, {}).get(pick_key, "Unprotected")
                 traded_picks.append({
@@ -6186,7 +6370,7 @@ def team_future_picks(torneo: 'Tournament', squadra) -> list:
         
         future_picks.append({
             "year": draft_year,
-            "year_offset": pick_year,
+            "year_offset": pick_year - first + 1,
             "owned": owned_picks,
             "traded": traded_picks
         })
@@ -6305,6 +6489,7 @@ def _get_api_data_from_tournament(torneo: Tournament, lean: bool = False) -> dic
                 "gm_of_the_year": getattr(torneo, 'gm_of_the_year', None),
                 "all_nba": [[{"ruolo": p.ruolo, "nome": p.nome, "squadra": get_team_name(p)} for p in team] for team in torneo.all_nba_teams],
                 "all_defensive": [{"ruolo": p.ruolo, "nome": p.nome, "squadra": get_team_name(p)} for p in torneo.all_defensive_team],
+                "all_defensive_2nd": [{"ruolo": p.ruolo, "nome": p.nome, "squadra": get_team_name(p)} for p in getattr(torneo, 'all_defensive_team_2nd', [])],
                 "all_rookie": [{"ruolo": p.ruolo, "nome": p.nome, "squadra": get_team_name(p)} for p in torneo.all_rookie_team],
             }
 

@@ -110,3 +110,22 @@
   .aw-top { grid-template-columns: minmax(0, 1fr); }
   .aw-grid-3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
+
+/* Award race (regular season): two cream tables, odds as a thin bar */
+.aw-race-grid { grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); }
+.aw-race-table { width: 100%; border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.aw-race-table th { padding: 6px 8px; font-family: var(--font-display); font-size: 12px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; color: #6d5640; text-align: right; border-bottom: 1px solid #cdb792; }
+.aw-race-table td { padding: 6px 8px; text-align: right; border-bottom: 1px dashed rgba(26, 19, 14, 0.16); white-space: nowrap; }
+.aw-race-table .is-left { text-align: left; }
+.aw-race-table tr:last-child td { border-bottom: 0; }
+.aw-race-table tr.is-me td { background: rgba(255, 106, 26, 0.1); }
+.aw-race-table tr.is-me td:first-child { box-shadow: inset 4px 0 0 var(--primary); }
+.aw-race-rank { font-family: var(--font-display); font-weight: 800; color: #8a5a2a; }
+.aw-race-name { padding: 0; border: 0; background: none; color: #1a130e; font: inherit; font-weight: 700; cursor: pointer; }
+.aw-race-name:hover { color: #c2410c; text-decoration: underline; }
+.aw-race-table small { margin-left: 6px; color: #8a7a68; font-size: 11.5px; }
+.aw-race-team { display: flex; align-items: center; gap: 6px; }
+.aw-race-odds-h { min-width: 110px; }
+.aw-race-odds { position: relative; min-width: 110px; }
+.aw-race-odds b { position: relative; font-family: var(--font-display); font-size: 14px; color: #c2410c; }
+.aw-race-bar { position: absolute; left: 8px; top: 50%; height: 6px; margin-top: -3px; max-width: calc(100% - 64px); border-radius: 3px; background: rgba(194, 65, 12, 0.35); }

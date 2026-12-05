@@ -26,3 +26,13 @@ def get_league_state() -> Optional[str]:
 def get_active_draft() -> Any:
     """The running Draft instance, or None when no draft is in progress."""
     return _active_draft()
+
+
+# League phases between the end of the draft and the new season (when the pick table ages by one year).
+POST_DRAFT_PHASES = ("OFFSEASON_UFA_START", "OFFSEASON_CUTDOWN_START", "OFFSEASON_COMPLETE")
+
+
+def first_open_pick_year() -> int:
+    """The first year of the pick table (1 = the next draft) whose picks are still to be made. After the draft and
+    until the new season, year 1 is the draft just held: its picks are spent and must not be shown or traded."""
+    return 2 if get_league_state() in POST_DRAFT_PHASES else 1

@@ -88,7 +88,7 @@ export const BoardConcernModal: React.FC<BoardConcernModalProps> = ({ concern, o
             <span className="fd-choice-icon" aria-hidden="true"><Sliders size={20} /></span>
             <span className="fd-choice-body">
               <span className="fd-choice-title">Mandate Tactical Overhaul & Restructure Playbook</span>
-              <span className="fd-choice-desc">Order an immediate alteration to offensive and defensive Points of Emphasis. Temporarily reassures the board.</span>
+              <span className="fd-choice-desc">Promise the board an immediate tactical review. Temporarily reassures the board.</span>
               <span className="fd-consequence">Consequence: +6% Board Approval immediately, resets ownership patience clock by 10 games.</span>
             </span>
           </button>

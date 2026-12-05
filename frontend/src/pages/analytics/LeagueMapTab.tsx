@@ -44,7 +44,7 @@ export const LeagueMapTab: React.FC<{ onOpenTeam: (name: string) => void }> = ({
         </div>
         <div className="an-card-sub">How it's calculated</div>
         <ul className="an-how">
-          <li><b>Possessions</b> = FGA + {meta.fta_weight} × FTA + turnovers, averaged with the opponent. The game does not record offensive rebounds, so ratings (points per 100 possessions) run lower than real-world numbers.</li>
+          <li><b>Possessions</b> = FGA − offensive rebounds + {meta.fta_weight} × FTA + turnovers, averaged with the opponent, as basketball-reference counts them: pace and ratings compare with real-world numbers. Games before the 2026-11-15 update estimate the offensive rebounds.</li>
           <li><b>Expected wins</b> use the Pythagorean formula (points scored and allowed) with an exponent {exponent.fitted
             ? <>fitted to this season's results: <b>{exponent.value.toFixed(1)}</b> (typical error ±{fmt(exponent.rmse)} wins)</>
             : <>of <b>{exponent.value.toFixed(1)}</b> until every team has played enough games to fit one</>}. Luck = wins − expected wins.</li>

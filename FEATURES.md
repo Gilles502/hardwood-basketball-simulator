@@ -117,7 +117,8 @@ This is the heart of the game.
 - **Position-aware overall.** A player's rating at each position compares him with the players who really play it.
 - **Growth from playing well.** Each summer young players grow toward their potential, faster when they play real
   minutes and produce. Performance is measured against the league of that year, so the modern scoring boom does not
-  inflate everyone.
+  inflate everyone. During the season, Development and the Minutes tab show each young player's growth pace and
+  why: minutes and games, how many more minutes reach the next step, a season below his rating, potential at risk.
 - **Potential is not fixed.** Young players can break out or stall, so there are steals and busts.
 - **Aging.** Players decline in their thirties; stars who still play at a high level age more slowly. Retirements
   come with age and falling ratings.
@@ -128,14 +129,27 @@ This is the heart of the game.
 
 - **Possession-by-possession simulation.** Every possession picks a ball handler and a play (pick and roll,
   spot-up, isolation, cuts, hand-offs, post-ups), builds an advantage, and ends in a shot, a pass, a turnover or a
-  foul. Shots depend on the shooter, the defender, help defense and fatigue.
+  foul. Shots depend on the shooter, the defender, help defense and fatigue. Big men finish near the basket,
+  shooters keep their jumpers.
+- **End-of-game basketball.** Teams read the clock and the score: they take the 2-for-1, hold for the last shot,
+  give the ball to their star in a tight finish, run the clock when ahead, foul to stop it when behind, call
+  timeouts to stop a run or set up the last play, and heave it from half court when time runs out. Better coaches
+  get these calls right more often.
 - **Full box scores** with advanced stats, shot zones, assisted baskets, clutch numbers and play-by-play.
+- **Courtside Live:** watch any game play by play, at your speed, with a 2D shot chart (every shot where it was
+  taken), the game flow, the score by quarter and a live box score that ends exactly on the final one. Nothing gives
+  away how long the game will be or whether overtime is coming.
 - **14 coaching styles** (Pace & Space, Triangle Offense, Grit & Grind, Twin Towers, Small Ball, System Basketball
   and more), each with strengths and weaknesses and its own mix of plays.
-- **Points of emphasis** for the game plan: pound the paint, hunt for threes, feed the hot hand, push the pace,
-  protect the paint, run shooters off the line, full-court press.
+- **The Playbook** is the one place for your game plan: ball handlers (who brings it up and calls the play, so your
+  point guard runs the pick and roll for your star center), a scoring order, touches, an offense style (balanced,
+  pound the paint, hunt threes, 5-out, feed the hot hand), a pace that really changes the number of possessions,
+  pick-and-roll coverage and team defense (man, two zones, full press, box-and-one). Every label shows the
+  engine's real numbers.
 - **Your tools as coach:** starting lineup, minutes, roles, playbook, and an opponent tab that shows their threats
-  against your defenders.
+  against your defenders. The game follows your plan: when a starter is out, the backup you trust most at his
+  position starts in his place, players you left out of the rotation stay on the bench, and close games are
+  finished by your rotation. Presets (8, 10 or 12 men) keep your starters and cover every position on the bench.
 - **Coaches** have their own ratings, careers and contracts. They improve after seasons beyond expectations, decline
   and retire. You can hire from a coach market.
 
@@ -162,18 +176,22 @@ and contract AI is read from the league being played, so it still makes sense 25
 - **Rivalries** grow from close games, playoff meetings and division battles, and fade with time.
 - **Storylines**: the MVP race, streaks, revenge games against old teams, and a short story on every player card.
 - **All-Star Weekend**: selections, rising stars, three-point contest, dunk contest and the game.
-- **Awards**: MVP, Finals MVP, Defensive Player, Rookie, Sixth Man, Most Improved, All-League teams, All-Stars,
-  Coach of the Year, GM of the Year.
+- **Awards**: MVP, Finals MVP, Defensive Player, Rookie, Sixth Man, Most Improved, three All-League and two
+  All-Defensive teams (by position until 2022-23, positionless after), All-Rookie, All-Stars, Coach of the Year,
+  GM of the Year. MVP and Defensive Player are voted on VORP, Win Shares and defensive impact with the team's
+  record, and during the season the **award race** shows the candidates and their odds.
 
 ## Numbers
 
 - **Player database** with every player and every season of the save, full regular-season and playoff careers, a
   stat finder and progression charts.
-- **League analytics**: advanced stats, rebounding, clutch, shot zones, team four factors, splits.
+- **League analytics**: advanced stats, impact metrics (Box Plus/Minus, VORP, Win Shares, PER), rebounding, clutch,
+  shot zones, team four factors, splits.
 - **Finances and the CBA**: every team's payroll against the cap, tax and aprons, top salaries, bargains, overpays and
   each team's salary outlook.
-- **History**: champions season by season, a Hall of Fame, league records, all-time leaders and each franchise's
-  trophy room with banners and retired jerseys.
+- **History**: champions season by season, a Hall of Fame, the greatest team seasons (each against its own league,
+  so eras compare), league records, all-time leaders and each franchise's trophy room with banners and retired
+  jerseys.
 
 ## Leagues, mods and saves
 

@@ -2,11 +2,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Radio } from 'lucide-react';
 import { ModalShell } from './ModalShell';
+import { ShotMap } from './ShotMap';
 import { useLeagueStore } from '../store/leagueStore';
 import { getTeamVisuals } from '../utils/teamVisuals';
 import { nickname, pct } from '../utils/resultSheet';
 import {
-  computeLiveBoxScore, elapsedSeconds, gameSeconds, highlightLabel, isPlay, periodLabel, playLine, teamTotals,
+  computeLiveBoxScore, elapsedSeconds, flowSeconds, highlightLabel, isPlay, periodLabel, playLine, teamTotals,
 } from '../utils/liveGame';
 import type { LivePlayerStats, PlayEvent, PlayLogEntry } from '../utils/liveGame';
 import './CourtsideLive.css';
@@ -31,9 +32,11 @@ const SPEEDS = [
   { label: 'Instant', ms: 40 },
 ];
 const LEADERS_SHOWN = 3;
-const FLOW_W = 400;
+const FLOW_W = 600;
 const FLOW_H = 100;
 const FLOW_MIN_RANGE = 10;
+/** As wide as the window allows: the overlay's padding keeps a small margin. */
+const DIALOG_MAX_WIDTH = 2400;
 
 type Pause = 'none' | 'halftime' | 'final';
 type Filter = 'all' | 'scores' | 'highlights';
@@ -88,7 +91,9 @@ const GameFlow: React.FC<{ plays: PlayEvent[]; home: string; away: string; total
   const line = [{ x: 0, m: 0 }, ...points].map((p, i) => `${i ? 'L' : 'M'}${px(p.x).toFixed(1)},${py(p.m).toFixed(1)}`).join(' ');
   const end = points.at(-1);
   const area = end ? `${line} L${px(end.x).toFixed(1)},${mid} Z` : '';
-  const quarterLines = [1, 2, 3].map((q) => px(q * 12 * 60));
+  const quarterLines = [1, 2, 3].map((q) => px(q * 12 * 60)).concat(
+    Array.from({ length: Math.round((totalSeconds - 48 * 60) / 300) }, (_, i) => px(48 * 60 + i * 300)),
+  );
 
   return (
     <svg className="cl-flow-svg" viewBox={`0 0 ${FLOW_W} ${FLOW_H}`} role="img" aria-label={`Game flow: ${nickname(home)} ahead above the line, ${nickname(away)} below`}>
@@ -161,7 +166,11 @@ export const CourtsideLive: React.FC<CourtsideLiveProps> = ({ game, onClose }) =
   const last = events.at(-1);
   const homeScore = last?.score?.[home] ?? 0;
   const awayScore = last?.score?.[away] ?? 0;
+  // Final length of the game: read only once the game is over (Final card), never while it is being watched.
   const lastQuarter = plays.filter(isPlay).at(-1)?.quarter ?? 4;
+  const currentQuarter = last?.quarter ?? 1;
+  const isFinal = playback.pause === 'final' && playback.shown >= plays.length;
+  const hasShotData = plays.some((p) => isPlay(p) && Boolean(p.shot));
 
   const stats = computeLiveBoxScore(visible);
   const awayPlayers = stats.filter((p) => p.team === away);
@@ -175,7 +184,7 @@ export const CourtsideLive: React.FC<CourtsideLiveProps> = ({ game, onClose }) =
       || (isPlay(entry) && (filter === 'scores' ? entry.event_type === 'score' : Boolean(entry.highlight_tag))))
     .reverse();
 
-  const clock = playback.pause === 'final' && playback.shown >= plays.length
+  const clock = isFinal
     ? { time: 'Final', period: lastQuarter > 4 ? `After ${periodLabel(lastQuarter)}` : 'Full time' }
     : { time: last?.time ?? '12:00', period: last ? (last.quarter <= 4 ? `${ordinal(last.quarter)} quarter` : `Overtime ${last.quarter - 4}`) : '1st quarter' };
 
@@ -211,7 +220,7 @@ export const CourtsideLive: React.FC<CourtsideLiveProps> = ({ game, onClose }) =
       title="Courtside Live"
       subtitle={`${away} at ${home} · ${game.label}`}
       icon={<Radio size={20} />}
-      maxWidth={1240}
+      maxWidth={DIALOG_MAX_WIDTH}
       tall
     >
       <div className="cl-root">
@@ -234,8 +243,14 @@ export const CourtsideLive: React.FC<CourtsideLiveProps> = ({ game, onClose }) =
               <button key={s.label} type="button" aria-pressed={playback.speed === s.ms} onClick={() => playback.setSpeed(s.ms)}>{s.label}</button>
             ))}
           </div>
-          <div className="cl-progress" aria-hidden="true"><i style={{ width: `${plays.length ? (playback.shown / plays.length) * 100 : 0}%` }} /></div>
-          <span className="cl-count">Play {playback.shown} / {plays.length}</span>
+          {/* Periods played so far only: no play count, no hint of the game's length or of an overtime ahead. */}
+          <div className="cl-periods" aria-label="Periods">
+            {Array.from({ length: Math.max(4, currentQuarter) }, (_, i) => i + 1).map((q) => (
+              <span key={q} className={q < currentQuarter || (isFinal && q === currentQuarter) ? 'is-done' : q === currentQuarter ? 'is-now' : undefined}>
+                {periodLabel(q)}
+              </span>
+            ))}
+          </div>
         </div>
 
         {playback.pause === 'halftime' && (
@@ -314,16 +329,19 @@ export const CourtsideLive: React.FC<CourtsideLiveProps> = ({ game, onClose }) =
               </div>
             </section>
 
-            <aside className="cl-side">
+            <div className="cl-center">
+              <div className="cl-map"><ShotMap events={events} home={home} away={away} hasShotData={hasShotData} /></div>
               <div className="cl-flow">
                 <div className="cl-flow-head">
                   <span className="cl-cap">Game flow</span>
                   {last?.run_info && <span className="cl-run">{last.run_info.replace(/ for (.+)$/, (_, t) => ` ${nickname(t)}`)}</span>}
                 </div>
-                <GameFlow plays={events} home={home} away={away} totalSeconds={gameSeconds(lastQuarter)} />
+                <GameFlow plays={events} home={home} away={away} totalSeconds={flowSeconds(currentQuarter)} />
               </div>
+            </div>
 
-              <LineScore events={events} home={home} away={away} />
+            <aside className="cl-side">
+              <div className="cl-ls-wrap"><LineScore events={events} home={home} away={away} /></div>
 
               <div className="cl-paper cl-box">
                 <div className="cl-box-tabs" role="group" aria-label="Box score">

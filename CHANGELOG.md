@@ -1,5 +1,53 @@
 # Changelog
 
+## v0.1.3 Early Access
+
+Live games, shot charts and end-of-game basketball, real rotations, and the impact stats behind the awards.
+
+**On the court**
+- End-of-game basketball: teams take the 2-for-1, hold for the last shot, give the ball to their star in tight
+  finishes, run the clock when ahead and foul to stop it when behind.
+- Timeouts: six per team (two more per overtime), called to stop a run or to set up the last play; better coaches
+  save them for the end.
+- Big men take their shots near the basket and shooters keep their jumpers: centers no longer live in mid-range.
+- A faster game: about three more possessions a game in the 2000s and early 2010s, and the jump to today's pace
+  comes between 2014 and 2018 as in the real league. More threes from the early 2010s.
+
+**Courtside Live**
+- Every shot drawn on a 2D court as it happens; the game uses the whole window, and the play-by-play names where
+  each shot came from and every foul.
+- No spoilers: nothing gives away the length of the game or an overtime ahead.
+- The live box score matches the final one, and watching a game live no longer changes how it plays out.
+
+**Rotations and tactics**
+- Every team starts the players its rotation gives starter minutes; when a starter is out, the backup you gave
+  the most minutes at his position takes his place and his minutes.
+- Players left out of the rotation stay on the bench (close games are finished by the rotation), and played
+  minutes stay closer to the minutes you set.
+- Rotation presets keep your starting five and give the bench a guard, a wing and a big before the rest.
+- Ball handlers in the Playbook: choose who brings the ball up and calls the play. The Pace setting now changes
+  the game, the old Points of Emphasis are folded into the Playbook, and every label shows the real numbers.
+- Setting a defensive matchup no longer switches off the automatic lockdown on the other stars.
+- Growth this season: Development and the Minutes tab show how fast each young player is growing and why.
+
+**Stats, awards and history**
+- Box Plus/Minus, VORP, Win Shares (offensive and defensive) in League Analytics, the Player Database, the Stat
+  Finder and the player page, kept for every season.
+- MVP and Defensive Player are decided like real votes: impact stats together with the team's record. A star on a
+  lottery team rarely beats one on a 60-win team.
+- The award race: during the season the Awards page shows the MVP and Defensive Player candidates with their odds,
+  and the news follows the race.
+- Greatest Teams in History: every team season ranked against its own league, so eras compare, with each season's
+  roster and awards.
+- Two All-Defensive teams; All-League and All-Defensive teams are picked by position until the 2023-24 season. The
+  Defensive Player of the Year is always on the first All-Defensive team, the MVP on the first All-League team.
+- Team pace and offensive / defensive ratings are counted on real possessions, like the stats sites.
+
+**Fixes**
+- Enter the Playoffs no longer plays the whole first round: you choose which games to watch.
+- After the draft, a team's Draft Picks start with the next draft: the picks just used no longer show as next
+  year's, and can no longer be offered in a trade.
+
 ## v0.1.2 Early Access
 
 The long-save update: four 25-30 season test careers, with and without real-name mods, and what they showed.

@@ -3,6 +3,7 @@ import { Lock, RotateCcw, Scale } from 'lucide-react';
 import { normalizeRole } from '../../utils/roles';
 import { POSITIONS, resolveStarters } from './lineup';
 import type { BoardPlayer } from './lineup';
+import { outlookLine, outlookShort } from '../../utils/growthOutlook';
 
 export const GAME_MINUTES = 240;
 const MAX_PLAYER_MINUTES = 48;
@@ -102,6 +103,11 @@ export const MinutesTab: React.FC<MinutesTabProps> = ({ roster, customLineup, mi
                 ? '6th man'
                 : value === 0 ? 'Out of rotation' : `${p.eta} yrs${p.potenziale > p.ovr + 5 ? ` · POT ${p.potenziale}` : ''}`}
           </small>
+          {!locked && p.growth_outlook && !p.growth_outlook.at_potential && (
+            <small className={`mi-growth${p.growth_outlook.potential_at_risk ? ' is-risk' : ''}`} title={outlookLine(p.growth_outlook)}>
+              {outlookShort(p.growth_outlook)}
+            </small>
+          )}
         </div>
         {locked ? (
           <div className="mi-locked"><Lock size={14} /> Out</div>

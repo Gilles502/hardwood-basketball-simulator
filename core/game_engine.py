@@ -1,9 +1,14 @@
+import math
 import random
 from typing import Tuple, Optional, Dict, Any
 from copy import copy
 
 from .models import Squadra, Giocatore, Abilita, Tendenze
 from .config import CONFIG
+from .shot_location import sample_shot, shot_action
+from .shot_profile import is_jumper
+from . import game_situation
+from .game_situation import GameState, Plan
 
 class Partita:
     # __init__ and the setup methods remain almost identical
@@ -58,16 +63,27 @@ class Partita:
         self._era_ft_boost = lerp(ft_boost)
         self._era_assist_base = lerp(era.ASSIST_BASE)
         self._era_center_focus_mult = lerp(era.CENTER_FOCUS_MULT)
+        # Play-by-play randomness (commentary, highlight tags, shot spots) has its own RNG, seeded by the system and
+        # never by the global one: watching a game must never change how it plays out, and two games between the
+        # same teams (a playoff series) must not replay the same lines.
+        if enable_play_log:
+            self._log_rng = random.Random()
         self._era_post_elite_mult = lerp(era.POST_UP_ELITE_MULT)
         self._era_post_sub_mult = lerp(era.POST_UP_SUB_MULT)
         self._era_center_reb_boost = lerp(era.CENTER_REBOUND_ERA_BOOST)
         self._era_steal_mult = lerp(era.STEAL_MULT)
         self._era_unforced_tov_mult = lerp(era.UNFORCED_TURNOVER_MULT)
+        # Situation director (core/game_situation.py): current possession plan and the engine's own run tracking
+        # (the play log's run counter only exists in watched games, decisions must not depend on it)
+        self._plan = Plan()
+        self._run_team = None
+        self._run_points = 0
+        self._advance_ball = False
+        self.timeouts_left = {}
 
-        poe_casa = CONFIG.COACHINGTACTICS.POINTS_OF_EMPHASIS.get(getattr(squadra_casa, 'active_poe', 'Balanced Approach'), {})
-        self.fatigue_mod_casa = poe_casa.get("logic_mods", {}).get("fatigue_increase_modifier", 1.0)
-        poe_ospite = CONFIG.COACHINGTACTICS.POINTS_OF_EMPHASIS.get(getattr(squadra_ospite, 'active_poe', 'Balanced Approach'), {})
-        self.fatigue_mod_ospite = poe_ospite.get("logic_mods", {}).get("fatigue_increase_modifier", 1.0)
+        # A full-court press tires its own players (CONFIG.COACHINGTACTICS.SCHEME_EFFECTS)
+        self.fatigue_mod_casa = self._scheme_effect(squadra_casa, "fatigue_increase_modifier")
+        self.fatigue_mod_ospite = self._scheme_effect(squadra_ospite, "fatigue_increase_modifier")
         self._accumulated_bench_seconds = 0
         self._tempo_frazionario: float = 0.0
 
@@ -232,7 +248,7 @@ class Partita:
                 f"BIG TIME PLAY! {player} finds the bottom of the net under suffocating pressure!",
                 f"CHAMPIONSHIP PEDIGREE! {player} delivers a dagger when it matters most!"
             ]
-            return random.choice(variants)
+            return self._log_rng.choice(variants)
 
         if highlight_tag == 'poster_dunk':
             variants = [
@@ -240,7 +256,7 @@ class Partita:
                 f"WHAT A FLIGHT! {player} skies over the defense and brings down the house!",
                 f"MONSTER JAM! {player} hammers it home with sheer power and authority!"
             ]
-            return random.choice(variants)
+            return self._log_rng.choice(variants)
 
         if highlight_tag == 'monster_block' or event_type == 'block':
             variants = [
@@ -249,7 +265,7 @@ class Partita:
                 f"PAINT INTIMIDATION! {player} pins the ball against the glass with a spectacular swat!",
                 f"REJECTION! {player} flies in from the weak side and rejects the shot!"
             ]
-            return random.choice(variants)
+            return self._log_rng.choice(variants)
 
         if event_type == 'score':
             assist_str = f" on a brilliant assist from {assist_by}" if assist_by else ""
@@ -260,7 +276,7 @@ class Partita:
                     f"NOTHING BUT NET! Pure three-point stroke by {player}{assist_str}!",
                     f"Daylight on the perimeter... {player} lets it fly and hits the bottom of the net{assist_str}!"
                 ]
-                return random.choice(variants)
+                return self._log_rng.choice(variants)
             elif 'Free Throws' in detail:
                 return f"{player} calm and steady at the charity stripe: {detail}."
             else:
@@ -270,7 +286,7 @@ class Partita:
                     f"Textbook post pivot and soft touch finish by {player} in the paint{assist_str}.",
                     f"Two easy points in the books for {player}{assist_str}."
                 ]
-                return random.choice(variants)
+                return self._log_rng.choice(variants)
 
         if event_type == 'steal':
             variants = [
@@ -278,7 +294,7 @@ class Partita:
                 f"STEAL! {player} jumps the passing lane and comes away with the rock!",
                 f"Suffocating ball pressure by {player} forces the defensive takeaway!"
             ]
-            return random.choice(variants)
+            return self._log_rng.choice(variants)
 
         if event_type == 'turnover':
             variants = [
@@ -286,7 +302,7 @@ class Partita:
                 f"Ball-handling miscue for {player}, possession lost for the {team}.",
                 f"Errant pass by {player}, intercepted by the defense."
             ]
-            return random.choice(variants)
+            return self._log_rng.choice(variants)
 
         if event_type == 'rebound':
             return f"{player} pulls down the rebound for the {team}."
@@ -301,7 +317,35 @@ class Partita:
 
         return f"{player} ({team}): {detail}"
 
-    def _log_play(self, event_type: str, team: str, player: str, detail: str = "", assist_by: str = "", highlight_override: str = None):
+    @staticmethod
+    def _box_line(g) -> Dict[str, int]:
+        """One player's box score in the keys Courtside Live uses."""
+        return {
+            'pts': g.punti, 'fgm': g.tiri_fatti_2 + g.tiri_fatti_3, 'fga': g.tiri_tentati_2 + g.tiri_tentati_3,
+            'tpm': g.tiri_fatti_3, 'tpa': g.tiri_tentati_3, 'ftm': g.punti_liberi, 'fta': g.tiri_liberi_tentati,
+            'reb': g.rimbalzi, 'oreb': g.oreb, 'ast': g.assist, 'stl': g.steals, 'blk': g.blocks,
+            'to': g.turnover, 'pf': g.falli_commessi,
+        }
+
+    def _box_snapshot(self) -> Dict[Tuple[str, str], Dict[str, int]]:
+        """(team, player) -> box line, for both rosters."""
+        return {(team.nome, p.nome): self._box_line(p.game_stats)
+                for team in (self.squadra_casa, self.squadra_ospite) for p in team.roster}
+
+    def _stat_deltas(self) -> Dict[str, Dict[str, Dict[str, int]]]:
+        """What changed in the box since the last logged play (team -> player -> non-zero deltas)."""
+        now = self._box_snapshot()
+        deltas: Dict[str, Dict[str, Dict[str, int]]] = {}
+        for (team, name), line in now.items():
+            before = self._last_snapshot.get((team, name), {})
+            changed = {k: v - before.get(k, 0) for k, v in line.items() if v != before.get(k, 0)}
+            if changed:
+                deltas.setdefault(team, {})[name] = changed
+        self._last_snapshot = now
+        return deltas
+
+    def _log_play(self, event_type: str, team: str, player: str, detail: str = "", assist_by: str = "", highlight_override: str = None,
+                  shot: Optional[dict] = None):
         """Log a rich play event for NBA TV play-by-play. Only active when enable_play_log is True."""
         if not self.enable_play_log:
             return
@@ -317,6 +361,8 @@ class Partita:
             pts = 2
             if '3PT' in detail or '3-pointer' in detail:
                 pts = 3
+            elif detail == 'Tie-break point':
+                pts = 1
             elif 'Free Throws' in detail:
                 try:
                     pts = int(detail.split()[2].split('/')[0])
@@ -345,23 +391,29 @@ class Partita:
 
         # Highlight detection
         highlight_tag = highlight_override
-        if not highlight_tag:
+        if not highlight_tag and player:
             if event_type == 'score':
                 score_diff = abs(self.punteggio[self.squadra_casa.nome] - self.punteggio[self.squadra_ospite.nome])
                 if (self.quarto_attuale >= 4 or self.quarto_attuale > 4) and self.tempo_rimanente_secondi <= 120 and score_diff <= 5:
                     highlight_tag = 'clutch_shot'
                 elif '3PT' in detail or '3-pointer' in detail:
-                    if random.random() < 0.25:
+                    if self._log_rng.random() < 0.25:
                         highlight_tag = 'deep_three'
                 elif 'Dunk' in detail or 'schiacciata' in detail.lower():
                     highlight_tag = 'poster_dunk'
-                elif assist_by and random.random() < 0.25:
+                elif assist_by and self._log_rng.random() < 0.25:
                     highlight_tag = 'fastbreak'
             elif event_type == 'block':
                 highlight_tag = 'monster_block'
 
+        # A "deep three" highlight is drawn from further out on the shot map
+        if shot and highlight_tag == 'deep_three':
+            shot = sample_shot(self._log_rng, '3', 'pullup', 3, deep=True)
+
         # Narrative commentary generator
-        commentary = self._generate_narrative_commentary(event_type, team, player, detail, assist_by, highlight_tag)
+        # A team-only event (the tie-break point) has no player to talk about
+        commentary = (self._generate_narrative_commentary(event_type, team, player, detail, assist_by, highlight_tag)
+                      if player else detail)
 
         play_event = {
             'quarter': self.quarto_attuale,
@@ -378,8 +430,12 @@ class Partita:
             'score': {
                 self.squadra_casa.nome: self.punteggio[self.squadra_casa.nome],
                 self.squadra_ospite.nome: self.punteggio[self.squadra_ospite.nome]
-            }
+            },
+            # Box score changes since the previous play: summed, they give the final box (Courtside Live)
+            'stats': self._stat_deltas(),
         }
+        if shot:
+            play_event['shot'] = shot
         self.play_log.append(play_event)
 
     def _get_player_team(self, giocatore: Optional[Giocatore]) -> Squadra:
@@ -415,6 +471,8 @@ class Partita:
             p.squadra = self.squadra_ospite
             
         self.squadra_casa.reset_for_game(); self.squadra_ospite.reset_for_game()
+        if self.enable_play_log:
+            self._last_snapshot = self._box_snapshot()
         self.starters = {
             self.squadra_casa.nome: set(p.nome for p in self.squadra_casa.quintetto),
             self.squadra_ospite.nome: set(p.nome for p in self.squadra_ospite.quintetto)
@@ -475,6 +533,9 @@ class Partita:
 
         self.squadra_casa.partita = self; self.squadra_ospite.partita = self
         possesso_casa, punteggio_prec_casa, punteggio_prec_ospite = random.choice([True, False]), 0, 0
+        self.timeouts_left = {}
+        self.timeouts_granted = {}
+        self._grant_timeouts(CONFIG.SITUATION.TIMEOUTS_PER_GAME)
         
         for quarto in range(1, CONFIG.SIM.QUARTERS + 1):
             self.quarto_attuale = quarto
@@ -493,6 +554,7 @@ class Partita:
             self.log.append(f"--- START OF OVERTIME #{overtime_count} ---")
             
             self.tempo_rimanente_secondi = 5 * 60
+            self._grant_timeouts(CONFIG.SITUATION.TIMEOUTS_PER_OVERTIME)
             self._recupero_fine_quarto(is_overtime=True)
             possesso_casa = self._simula_quarto(possesso_casa)
             
@@ -506,18 +568,33 @@ class Partita:
         # If we leave the loop because of MAX_OVERTIMES, we must force a winner.
         if self.punteggio[self.squadra_casa.nome] == self.punteggio[self.squadra_ospite.nome]:
             self.log.append(f"WARNING: Game concluded due to maximum overtime limit ({MAX_OVERTIMES}). Victory awarded.")
-            # Simple solution: the home team wins by one point.
-            # You could also use the playoff seed, the season record, etc.
-            self.punteggio[self.squadra_casa.nome] += 1
-            # Add the point to the last quarter/overtime so the totals match
-            self.punteggi_quarti[self.squadra_casa.nome][-1] += 1
+            self._award_tiebreak_point()
 
+        if self.enable_play_log and self.play_log:
+            # Stats counted after the last logged play belong to it, so the deltas add up to the final box
+            leftover = self._stat_deltas()
+            last = self.play_log[-1]['stats']
+            for team, players in leftover.items():
+                for name, delta in players.items():
+                    merged = last.setdefault(team, {}).setdefault(name, {})
+                    for key, value in delta.items():
+                        merged[key] = merged.get(key, 0) + value
         self._finalizza_partita()
         return self.punteggio[self.squadra_casa.nome], self.punteggio[self.squadra_ospite.nome]
+
+    def _award_tiebreak_point(self):
+        """Still tied after the last overtime: the home team wins by one point, added to the last period.
+        Logged as a team-only score event so the live score in Courtside Live matches the final one."""
+        home = self.squadra_casa.nome
+        self.punteggio[home] += 1
+        self.punteggi_quarti[home][-1] += 1
+        self._log_play('score', home, "", "Tie-break point")
 
     def _simula_quarto(self, possesso_casa: bool) -> bool:
         # Reset team fouls for the quarter (NBA bonus triggers after 4 team fouls in a quarter)
         self.team_fouls_quarter = {self.squadra_casa.nome: 0, self.squadra_ospite.nome: 0}
+        self._late_fouls = {self.squadra_casa.nome: 0, self.squadra_ospite.nome: 0}
+        self._kept_possession = False
         while self.tempo_rimanente_secondi > 0:
             squadra_att, squadra_dif = (self.squadra_casa, self.squadra_ospite) if possesso_casa else (self.squadra_ospite, self.squadra_casa)
             
@@ -525,7 +602,21 @@ class Partita:
                 possesso_casa = not possesso_casa
                 continue
 
+            # Situation director between possessions: a timeout by the team with the ball, then a foul by the
+            # trailing defense to stop the clock (free throws end the possession)
+            reason = game_situation.timeout_reason(self._game_state(squadra_att, squadra_dif), True,
+                                                   self._acumen(squadra_att), random)
+            if reason:
+                self._call_timeout(squadra_att, reason)
+            if squadra_dif.giocatori_in_campo() and game_situation.should_foul(
+                    self._game_state(squadra_att, squadra_dif), self._acumen(squadra_dif), random):
+                if not self._foul_to_stop_clock(squadra_dif, squadra_att):
+                    self._advance_ball = False  # the free throws ended this team's possession
+                    possesso_casa = not possesso_casa
+                    continue
+
             mantiene_possesso = self._simula_possesso(squadra_att, squadra_dif)
+            self._kept_possession = mantiene_possesso
             
             if not mantiene_possesso:
                 possesso_casa = not possesso_casa
@@ -660,6 +751,50 @@ class Partita:
         return max(cfg.DROP_SHARE_MIN, min(cfg.DROP_SHARE_MAX, share))
 
     @staticmethod
+    def _scheme_effect(squadra, key: str) -> float:
+        """A defensive scheme's extra effect (CONFIG.COACHINGTACTICS.SCHEME_EFFECTS): the old Points of Emphasis
+        effects now belong to their Playbook choice (press: steals and fatigue, 2-3 zone: help defense)."""
+        tp = getattr(squadra, 'tactical_plan', None)
+        scheme = getattr(tp, 'defensive_scheme', 'MAN_TO_MAN') if tp else 'MAN_TO_MAN'
+        return CONFIG.COACHINGTACTICS.SCHEME_EFFECTS.get(scheme, {}).get(key, 1.0)
+
+    @staticmethod
+    def _pace_shift(squadra, swing: bool = False) -> int:
+        """Seconds the Playbook Pace adds to the transition (or, with swing, to each ball swing)."""
+        tp = getattr(squadra, 'tactical_plan', None)
+        table = CONFIG.COACHINGTACTICS.PACE_SWING_SHIFT if swing else CONFIG.COACHINGTACTICS.PACE_SHIFT
+        return table.get(getattr(tp, 'pace_preference', 'BALANCED'), 0) if tp else 0
+
+    @staticmethod
+    def _pace_hold(squadra) -> int:
+        """Seconds a slow-pace team walks the ball up: game clock only, the shot clock is not touched."""
+        tp = getattr(squadra, 'tactical_plan', None)
+        return CONFIG.COACHINGTACTICS.PACE_HOLD.get(getattr(tp, 'pace_preference', 'BALANCED'), 0) if tp else 0
+
+    @staticmethod
+    def _orchestrator_weight_mult(p, tp) -> float:
+        """How the Playbook moves a player's chance to bring the ball up and call the play. With a ball handler set,
+        only the handlers count (a go-to center no longer starts possessions); otherwise the touch role and the
+        1st option, as before."""
+        if tp is None:
+            return 1.0
+        cfg = CONFIG.COACHINGTACTICS
+        ids = (p.nome, getattr(p, 'id', ''))
+        handler, handler_2 = getattr(tp, 'ball_handler', None), getattr(tp, 'ball_handler_2', None)
+        if handler or handler_2:
+            if handler and handler in ids:
+                return cfg.BALL_HANDLER_MULT
+            if handler_2 and handler_2 in ids:
+                return cfg.BALL_HANDLER_2_MULT
+            return 1.0
+        mods = getattr(tp, 'player_touch_modifiers', {}) or {}
+        mult = cfg.TOUCH_ORCHESTRATOR_MULT.get(mods.get(p.nome) or mods.get(getattr(p, 'id', ''), "STANDARD"), 1.0)
+        first = getattr(tp, 'offensive_first_option', None)
+        if first and first in ids:
+            mult *= cfg.FIRST_OPTION_ORCHESTRATOR_MULT
+        return mult
+
+    @staticmethod
     def _initiation_factor(p) -> float:
         """How much a player's skills (and, less, his PG/SG label) make him the one who starts a possession (>= 1)."""
         cfg = CONFIG.PLAYMAKING
@@ -703,6 +838,135 @@ class Partita:
         chance = cfg.POST_FADE_BASE + (tend - cfg.POST_FADE_TEND_FROM) * cfg.POST_FADE_PER_TEND + (mid - inside) * cfg.POST_FADE_PER_EDGE
         return max(0.0, min(cfg.POST_FADE_MAX, chance))
 
+    def _note_run(self, team_name: str, points: int):
+        if points <= 0:
+            return
+        if self._run_team == team_name:
+            self._run_points += points
+        else:
+            self._run_team, self._run_points = team_name, points
+
+    def _planned_budget(self, shot_clock: int) -> int:
+        """Possession seconds a planned step may use and still leave a second of game and shot clock for the shot
+        (the era pace stretches each possession second on the game clock)."""
+        left = min(shot_clock, self.tempo_rimanente_secondi) - 1
+        return max(0, int(left * self.pace_factor) if 0 < self.pace_factor < 1 else left)
+
+    @staticmethod
+    def _acumen(squadra: Squadra) -> int:
+        coach = getattr(squadra, 'coach', None)
+        return getattr(coach, 'tactical_acumen', 75) if coach else 75
+
+    def _team_star(self, squadra: Squadra, need_three: bool = False) -> Optional[Giocatore]:
+        """The player the team goes to late: the first option if on the floor, else the best player on the floor.
+        When the team needs a three, the best shooter on the floor unless the star is about as good."""
+        in_campo = squadra.giocatori_in_campo()
+        if not in_campo:
+            return None
+        tp = getattr(squadra, 'tactical_plan', None)
+        first = getattr(tp, 'offensive_first_option', None) if tp else None
+        star = next((p for p in in_campo if first and (p.nome == first or getattr(p, 'id', '') == first)), None)
+        star = star or max(in_campo, key=lambda p: p.ovr)
+        if need_three:
+            shooter = max(in_campo, key=lambda p: p.temp_abilita.three_point_shot_rating)
+            gap = shooter.temp_abilita.three_point_shot_rating - star.temp_abilita.three_point_shot_rating
+            if gap > CONFIG.SITUATION.STAR_THREE_GAP:
+                return shooter
+        return star
+
+    def _game_state(self, squadra_att: Squadra, squadra_dif: Squadra) -> GameState:
+        in_campo = squadra_att.giocatori_in_campo()
+        return GameState(
+            period=self.quarto_attuale, regulation_periods=CONFIG.SIM.QUARTERS,
+            clock_left=self.tempo_rimanente_secondi,
+            margin=self.punteggio[squadra_att.nome] - self.punteggio[squadra_dif.nome],
+            timeouts_off=self.timeouts_left.get(squadra_att.nome, 0),
+            timeouts_def=self.timeouts_left.get(squadra_dif.nome, 0),
+            def_team_fouls=self.team_fouls_quarter.get(squadra_dif.nome, 0),
+            is_playoff=bool(getattr(self, 'is_playoff', False)),
+            run_against_off=self._run_points if self._run_team == squadra_dif.nome else 0,
+            worst_ft_on_floor=min((p.temp_abilita.free_throw_rating for p in in_campo), default=75),
+            advance_ball=self._advance_ball,
+            kept_possession=getattr(self, '_kept_possession', False))
+
+    def _run_out_clock(self):
+        """Plays the rest of the period: every game second is counted for the players on the floor, at any pace."""
+        for _ in range(5):
+            if self.tempo_rimanente_secondi <= 0:
+                return
+            pace = self.pace_factor if self.pace_factor > 0 else 1.0
+            self._aggiorna_tempo_possesso(max(1, math.ceil(self.tempo_rimanente_secondi * pace)))
+        self.tempo_rimanente_secondi = 0
+
+    def _count_team_foul(self, team_name: str) -> bool:
+        """Counts a team foul in the quarter (and in the last 2:00); True if the team is now in the bonus."""
+        team_fouls = self.team_fouls_quarter.get(team_name, 0) + 1
+        self.team_fouls_quarter[team_name] = team_fouls
+        late_fouls = 0
+        late = getattr(self, '_late_fouls', None)
+        if late is not None and self.tempo_rimanente_secondi <= CONFIG.SITUATION.LATE_BONUS_SECONDS:
+            late[team_name] = late.get(team_name, 0) + 1
+            late_fouls = late[team_name]
+        return team_fouls > 4 or late_fouls >= CONFIG.SITUATION.LATE_BONUS_FOULS
+
+    def _grant_timeouts(self, n: int):
+        for team in (self.squadra_casa.nome, self.squadra_ospite.nome):
+            self.timeouts_left[team] = self.timeouts_left.get(team, 0) + n
+            self.timeouts_granted[team] = self.timeouts_granted.get(team, 0) + n
+
+    def _call_timeout(self, squadra: Squadra, reason: str):
+        """A timeout by the team with the ball: substitutions can be made (no injury check), a run is stopped, or
+        late in the game the ball is advanced to the frontcourt for a set play."""
+        self.timeouts_left[squadra.nome] -= 1
+        why = {"stop_run": "to stop the run", "advance_ball": "to advance the ball"}.get(reason, "")
+        self.log.append(f"TIMEOUT {squadra.nome} {why}".strip())
+        self._log_play('timeout', squadra.nome, "", f"Timeout {squadra.nome} {why}".strip())
+        if reason == "stop_run":
+            self._run_team, self._run_points = None, 0
+        if reason == "advance_ball":
+            self._advance_ball = True
+        self._applica_recupero_panchina()
+        for team in (self.squadra_casa, self.squadra_ospite):
+            team.decidi_sostituzioni()
+            team._in_campo_cache = None
+
+    def _foul_to_stop_clock(self, squadra_dif: Squadra, squadra_att: Squadra) -> bool:
+        """The trailing defense fouls on purpose: the worst free-throw shooter when the coach gets it right, else the
+        ball handler. Repeated on each inbound until the bonus. Returns True if the possession goes on (no bonus)."""
+        in_campo = squadra_att.giocatori_in_campo()
+        if not in_campo or not squadra_dif.giocatori_in_campo():
+            return True
+        targeted = game_situation.executes(self._acumen(squadra_dif), random)
+        hack = self.tempo_rimanente_secondi > CONFIG.SITUATION.FOUL_MAX_SECONDS
+        action = "intentional foul" if hack else "to stop the clock"
+        for _ in range(CONFIG.SITUATION.TEAM_FOULS_TO_BONUS):
+            if self.tempo_rimanente_secondi <= 0:
+                return False
+            target = (min(in_campo, key=lambda p: p.temp_abilita.free_throw_rating) if targeted or hack
+                      else max(in_campo, key=lambda p: p.temp_tendenze.touch_tendency))
+            difensore = squadra_dif.scegli_difensore(target) or random.choice(squadra_dif.giocatori_in_campo())
+            self._aggiorna_tempo_possesso(random.randint(1, 2))
+            if not self._risolvi_fallo_non_di_tiro(difensore, target, squadra_att, squadra_dif, action):
+                return False
+            in_campo = squadra_att.giocatori_in_campo()
+        return True
+
+    def _risolvi_heave(self, tiratore: Giocatore, squadra_att: Squadra, squadra_dif: Squadra) -> bool:
+        """A heave from the backcourt or near half court as the period ends: counted as a 3PA, rarely good."""
+        tiratore.game_stats.tiri_tentati_3 += 1
+        self._shot_zone = '3'
+        self._shot_clutch = self._is_clutch_now()
+        if self._shot_clutch:
+            tiratore.game_stats.clutch_fga += 1
+        self._shot_info = sample_shot(self._log_rng, '3', 'pullup', 3, heave=True) if self.enable_play_log else None
+        self.log.append(f"({tiratore.nome} heaves it from way downtown as time runs out!)")
+        self._run_out_clock()
+        if random.random() < CONFIG.SITUATION.HEAVE_MAKE:
+            self._canestro_segnato(tiratore, 3, None)
+        else:
+            self._log_play('miss', squadra_att.nome, tiratore.nome, "Missed 3PT heave", shot=self._shot_info)
+        return False
+
     def _simula_possesso(self, squadra_att: Squadra, squadra_dif: Squadra) -> bool:
         """
         ### FRONT OFFICE REWORK v5.0: READ & REACT SYSTEM ###
@@ -712,7 +976,6 @@ class Partita:
         # --- DYNAMIC STAR USAGE & HIERARCHY SELECTION (Tendenza Dinamica) ---
         # Calculates dynamic possession weights based on OVR, Touch Tendency, Tactical Plan, and Playmaking
         tp_att = getattr(squadra_att, 'tactical_plan', None)
-        touch_mods = getattr(tp_att, 'player_touch_modifiers', {}) if tp_att else {}
         first_opt = getattr(tp_att, 'offensive_first_option', None) if tp_att else None
 
         pesi_possesso = []
@@ -720,22 +983,8 @@ class Partita:
             ovr_val = max(50, getattr(p, 'ovr', 70))
             touch_val = max(30, getattr(p.temp_tendenze, 'touch_tendency', 60))
             
-            # Apply the explicit tactical modifier
-            pmod = touch_mods.get(p.nome) or touch_mods.get(getattr(p, 'id', ''), "STANDARD")
-            touch_mod_multiplier = 1.0
-            if pmod == "GO_TO_GUY":
-                touch_mod_multiplier = 1.50
-            elif pmod == "ROOKIE_FOCUS":
-                touch_mod_multiplier = 1.35
-            elif pmod == "SECONDARY":
-                touch_mod_multiplier = 1.15
-            elif pmod == "ROLE_PLAYER":
-                touch_mod_multiplier = 0.70
-            elif pmod == "DEFENSE_ONLY":
-                touch_mod_multiplier = 0.40
-                
-            if first_opt and (p.nome == first_opt or getattr(p, 'id', '') == first_opt):
-                touch_mod_multiplier *= 1.30
+            # Ball handlers, else touch roles and the 1st option (CONFIG.COACHINGTACTICS)
+            touch_mod_multiplier = self._orchestrator_weight_mult(p, tp_att)
 
             # Star Priority exponent
             ovr_weight = (ovr_val - 45) ** 1.30
@@ -782,10 +1031,43 @@ class Partita:
 
             pesi_possesso.append(max(1.0, ovr_weight * touch_weight * playmaking_factor * veteran_modifier))
             
+        # Situation director: the plan for this possession (end of period, close game, playoffs)
+        self._plan = game_situation.plan_possession(
+            self._game_state(squadra_att, squadra_dif), self._acumen(squadra_att), random,
+            def_acumen=self._acumen(squadra_dif))
+        self._advance_ball = False
+        plan = self._plan
+        if plan.kind == "hold":
+            self.log.append(f"({squadra_att.nome} dribbles out the clock)")
+            self._log_play('info', squadra_att.nome, "", f"{squadra_att.nome} runs out the clock")
+            self._run_out_clock()
+            return False
+        if plan.star_focus > 0:
+            cfg_sit = CONFIG.SITUATION
+            star = self._team_star(squadra_att, need_three=plan.look_for_three)
+            boost = plan.star_focus * cfg_sit.STAR_FOCUS_WEIGHT
+            for i, p in enumerate(giocatori_in_campo):
+                if p is star:
+                    pesi_possesso[i] *= 1.0 + boost
+                elif p.game_stats.punti >= cfg_sit.HOT_HAND_POINTS + 2 * self.quarto_attuale:
+                    pesi_possesso[i] *= 1.0 + boost * cfg_sit.HOT_HAND_SHARE
+
         orchestratore = random.choices(giocatori_in_campo, weights=pesi_possesso, k=1)[0]
+        if plan.kind == "heave":
+            return self._risolvi_heave(orchestratore, squadra_att, squadra_dif)
+        if plan.kind == "last_shot":
+            self._log_play('info', squadra_att.nome, "",
+                           f"{squadra_att.nome} holds for the last shot, ball to {orchestratore.nome}")
+        elif plan.kind == "two_for_one":
+            self._log_play('info', squadra_att.nome, "", f"{squadra_att.nome} pushes for the 2-for-1")
         self.log.append(f"({orchestratore.nome} directs the offense for the {squadra_att.nome})")
         
+        if plan.burn:
+            self.log.append(f"({squadra_att.nome} runs the clock down)")
+            self._aggiorna_tempo_possesso(plan.burn)
         shot_clock = min(24, self.tempo_rimanente_secondi)
+        if plan.shot_window:
+            shot_clock = min(shot_clock, plan.shot_window)
         vantaggio_offensivo = 0.0
         giocatore_con_palla = orchestratore
         schema_eseguito = False
@@ -802,16 +1084,28 @@ class Partita:
             tempo_transizione = random.randint(4, 6) # Slow half-court pace
         else:
             tempo_transizione = random.randint(3, 5) # Balanced pace
-        
+        # The Playbook Pace on top of the coach's style (it used to be saved and never read)
+        pace_shift = self._pace_shift(squadra_att)
+        swing_shift = self._pace_shift(squadra_att, swing=True)
+        tempo_transizione = max(1, tempo_transizione + pace_shift)
+
         # Slow down the pace in the playoffs (more half-court play)
         if getattr(self, "is_playoff", False) and random.random() < CONFIG.SIM.PLAYOFF_EXTRA_SECOND_CHANCE:
             tempo_transizione += 1
+        if plan.burn or plan.kind in ("last_shot", "quick_shot"):
+            # the ball is already up the floor; keep a second or two of the game clock for the shot
+            tempo_transizione = min(tempo_transizione, 2, self._planned_budget(self.tempo_rimanente_secondi - 1))
             
         self._aggiorna_tempo_possesso(tempo_transizione)
         shot_clock -= tempo_transizione
+        hold = self._pace_hold(squadra_att)
+        if hold and plan.kind == "normal" and self.tempo_rimanente_secondi > hold + 24:
+            self._aggiorna_tempo_possesso(hold)   # walking it up: the game clock runs, the shot clock does not
         
         # TICK LOOP
         while shot_clock > 0 and self.tempo_rimanente_secondi > 0:
+            # The era pace stretches game seconds: the shot clock never outlasts the game clock
+            shot_clock = min(shot_clock, self.tempo_rimanente_secondi)
             
             # 1. Immediate turnover check on the dribble
             if self._risolvi_turnover_palleggio(giocatore_con_palla, squadra_dif):
@@ -842,19 +1136,24 @@ class Partita:
                 self._aggiorna_tempo_possesso(tempo_tiro)
                 shot_clock -= tempo_tiro
                 self.log.append(f"({giocatore_con_palla.nome} forces up a shot against the 24s shot clock!)")
-                punti_tiro = self._scegli_tipo_tiro(giocatore_con_palla, vantaggio_offensivo, is_forced=True)
-                is_jumpshot_forced = (punti_tiro == 2 and giocatore_con_palla.ruolo in ['PG', 'SG', 'SF'])
+                planned = self._plan.kind != "normal"  # a planned possession ran the clock down on purpose
+                punti_tiro = self._scegli_tipo_tiro(giocatore_con_palla, vantaggio_offensivo, is_forced=not planned)
+                is_jumpshot_forced = punti_tiro == 2 and self._free_two_is_jumper(giocatore_con_palla, contesto_palla)
                 return self._risolvi_tiro(giocatore_con_palla, difensore_palla, squadra_att, squadra_dif, 
                                           punti_tiro, passatore_recente, contesto_palla, 
-                                          is_forced=True, vantaggio_offensivo=vantaggio_offensivo,
+                                          is_forced=not planned, vantaggio_offensivo=vantaggio_offensivo,
                                           is_jumpshot_2pt=is_jumpshot_forced)
 
             # ---------------------------------------------------------
             # STATE 2: TRIGGER (Scheme to Create Advantage - first seconds)
             # ---------------------------------------------------------
-            if shot_clock >= 15 and not schema_eseguito:
+            # A planned possession (2-for-1, last shot) runs a quick set even with a short window
+            planned_set = self._plan.kind != "normal" and shot_clock >= CONFIG.SITUATION.PLANNED_SET_MIN_SECONDS
+            if (shot_clock >= 15 or planned_set) and not schema_eseguito:
                 schema_eseguito = True
                 giocatore_focus = squadra_att._determina_focus_offensivo()
+                if random.random() < self._plan.star_focus * CONFIG.SITUATION.STAR_PLAY_SHARE:
+                    giocatore_focus = self._team_star(squadra_att, need_three=self._plan.look_for_three) or giocatore_focus  # the play is run for the star
                 if not giocatore_focus: giocatore_focus = orchestratore
                 schema, attori = self._scegli_schema_offensivo(squadra_att, orchestratore, giocatore_focus)
                 
@@ -862,6 +1161,8 @@ class Partita:
                 
                 # The scheme consumes circulation and positioning time to create an advantage
                 esito_schema, t_cons, v_offensivo, palla_a = self._esegui_schema_tick(schema, squadra_att, squadra_dif, attori)
+                if planned_set:
+                    t_cons = min(t_cons, self._planned_budget(shot_clock))
                 
                 self._aggiorna_tempo_possesso(t_cons)
                 shot_clock -= t_cons
@@ -1067,7 +1368,8 @@ class Partita:
                         self.log.append(f"({giocatore_con_palla.nome} sets his feet and fires from downtown!)")
                         return self._risolvi_tiro(giocatore_con_palla, difensore_palla, squadra_att, squadra_dif, 
                                                   punti_cs, passatore_recente, contesto_palla, 
-                                                  is_forced=False, vantaggio_offensivo=vantaggio_offensivo, is_jumpshot_2pt=(punti_cs==2))
+                                                  is_forced=False, vantaggio_offensivo=vantaggio_offensivo,
+                                                  is_jumpshot_2pt=punti_cs == 2 and self._free_two_is_jumper(giocatore_con_palla, contesto_palla))
                     else:
                         # Slasher/Big: pump fake and attack the closeout!
                         self.log.append(f"({giocatore_con_palla.nome} pump fakes and attacks the reckless closeout!)")
@@ -1182,11 +1484,15 @@ class Partita:
             if orchestratore.temp_abilita.passing_vision < 75:
                 prob_iso -= 15
             prob_iso = max(10.0, min(85.0, prob_iso))
+            # Late and tight: the star with the ball takes his man instead of swinging it
+            if self._plan.star_focus >= CONFIG.SITUATION.STAR_ISO_FOCUS and giocatore_con_palla is self._team_star(squadra_att, need_three=self._plan.look_for_three):
+                prob_iso = max(prob_iso, CONFIG.SITUATION.STAR_ISO_CHANCE)
                 
             # If the shot clock drops below 12, 1v1 stars can go into isolation
             if random.uniform(0, 100) < prob_iso and shot_clock <= 12:
                 esito_iso, t_cons, v_offensivo, palla_a = self._risolvi_isolamento_tick(
-                    giocatore_con_palla, difensore_palla, squadra_att, squadra_dif, vantaggio_offensivo, passatore_recente)
+                    giocatore_con_palla, difensore_palla, squadra_att, squadra_dif, vantaggio_offensivo, passatore_recente,
+                    shot_clock=shot_clock)
                 
                 self._aggiorna_tempo_possesso(t_cons)
                 shot_clock -= t_cons
@@ -1209,7 +1515,9 @@ class Partita:
                     self._aggiorna_tempo_possesso(2)
                     return False
                 
-                t_cons = random.randint(2, 4)
+                t_cons = max(1, random.randint(2, 4) + swing_shift)
+                if self._plan.kind != "normal":
+                    t_cons = min(t_cons, self._planned_budget(shot_clock))  # a planned possession still gets its shot up
                 self._aggiorna_tempo_possesso(t_cons)
                 shot_clock -= t_cons
                 passatore_recente = giocatore_con_palla
@@ -1226,7 +1534,8 @@ class Partita:
                     tempo_t = min(shot_clock, random.randint(1, 2))
                     self._aggiorna_tempo_possesso(tempo_t)
                     shot_clock -= tempo_t
-                    return self._risolvi_tiro(ricevitore, dif_ric, squadra_att, squadra_dif, punti_shot, passatore_recente, contesto_ric, is_forced=False, vantaggio_offensivo=vantaggio_offensivo, is_jumpshot_2pt=(punti_shot==2))
+                    return self._risolvi_tiro(ricevitore, dif_ric, squadra_att, squadra_dif, punti_shot, passatore_recente, contesto_ric, is_forced=False, vantaggio_offensivo=vantaggio_offensivo,
+                                              is_jumpshot_2pt=punti_shot == 2 and self._free_two_is_jumper(ricevitore, contesto_ric))
 
                 continue
             else:
@@ -1240,6 +1549,15 @@ class Partita:
         self.log.append("24-SECOND SHOT CLOCK VIOLATION! Team turnover.")
         return False
     
+    def _free_two_is_jumper(self, tiratore: Giocatore, contesto: Optional[Dict]) -> bool:
+        """A free 2-pointer is a jumper or a short shot near the basket, by the player's shot profile
+        (CONFIG.SHOT_PROFILE). A short shot is flagged on the context for the make odds and the shot map."""
+        if is_jumper(tiratore, random):
+            return True
+        if contesto is not None:
+            contesto['is_short_two'] = True
+        return False
+
     def _scegli_tipo_tiro(self, tiratore: Giocatore, vantaggio: float = 0.0, is_forced: bool = False) -> int:
         """
         ### FIX: MODERN NBA SPACING & BIG MEN ###
@@ -1250,10 +1568,14 @@ class Partita:
         tendency_3pt = tiratore.temp_tendenze.three_point_shot_tendency
 
         # 1. STATE: FORCED SHOT (At the expiration of the 24s)
+        plan = getattr(self, '_plan', None) or Plan()
+        cfg_sit = CONFIG.SITUATION
         if is_forced:
             # At the buzzer, anyone can launch the prayer from 3.
             # Those who can shoot do it often (35%), those who can't do it rarely (5% - the famous backboard prayers).
             chance_preghiera = 35 if (tiro_3_rating > 65 or tendency_3pt > 50) else 5
+            if plan.look_for_three:
+                chance_preghiera += cfg_sit.HURRY_3PT_BONUS
             return 3 if random.uniform(0, 100) < chance_preghiera else 2
 
         # 2. THE REAL GATE (Only for players who cannot shoot at all)
@@ -1310,27 +1632,31 @@ class Partita:
 
         if squadra_att:
             tp_att = getattr(squadra_att, 'tactical_plan', None)
-            poe_att = getattr(squadra_att, 'active_poe', 'Balanced Approach')
-            if (tp_att and tp_att.offensive_focus == "HUNT_THREES") or poe_att == "Hunt for Threes":
+            if tp_att and tp_att.offensive_focus == "HUNT_THREES":
                 prob_3pt += 16.0
-            elif (tp_att and tp_att.offensive_focus == "POUND_PAINT") or poe_att == "Pound the Paint":
+            elif tp_att and tp_att.offensive_focus == "POUND_PAINT":
                 prob_3pt -= 18.0
             elif (tp_att and tp_att.offensive_focus == "PACE_AND_SPACE_5OUT"):
                 prob_3pt += 10.0
 
         if squadra_dif:
             tp_dif = getattr(squadra_dif, 'tactical_plan', None)
-            poe_dif = getattr(squadra_dif, 'active_poe', 'Balanced Approach')
             scheme_dif = getattr(tp_dif, 'defensive_scheme', 'MAN_TO_MAN') if tp_dif else 'MAN_TO_MAN'
             
-            # If the defense closes the middle of the paint / Protect the Paint / Zone 2-3:
+            # If the defense closes the middle of the paint / Zone 2-3:
             # The offense is forced to shoot more from outside (threes or set shots), the paint is clogged
-            if poe_dif == "Protect the Paint" or scheme_dif == "ZONE_2_3":
+            if scheme_dif == "ZONE_2_3":
                 prob_3pt += 14.0
             # If the defense presses hard on the perimeter / Run Shooters Off the Line / Zone 3-2 / Blitz:
             # The offense struggles to find clean threes and is pushed to drive or shoot from mid-range
-            elif poe_dif == "Run Shooters Off the Line" or scheme_dif in ["ZONE_3_2", "FULL_PRESS"]:
+            elif scheme_dif in ["ZONE_3_2", "FULL_PRESS"]:
                 prob_3pt -= 16.0
+
+        # Situation director: a trailing team needs threes, a defense up 3 takes them away
+        if plan.look_for_three:
+            prob_3pt += cfg_sit.HURRY_3PT_BONUS
+        if plan.deny_three:
+            prob_3pt -= cfg_sit.DENY_3PT_CHANCE
 
         prob_3pt = max(1.5, min(85.0, prob_3pt))
 
@@ -1453,7 +1779,7 @@ class Partita:
 
         return None, random.randint(4, 7), 0.0, handler
 
-    def _risolvi_isolamento_tick(self, attaccante: Giocatore, difensore: Giocatore, squadra_att: Squadra, squadra_dif: Squadra, vantaggio_corrente: float, passatore: Optional[Giocatore] = None) -> Tuple[Optional[bool], int, float, Giocatore]:
+    def _risolvi_isolamento_tick(self, attaccante: Giocatore, difensore: Giocatore, squadra_att: Squadra, squadra_dif: Squadra, vantaggio_corrente: float, passatore: Optional[Giocatore] = None, shot_clock: int = 24) -> Tuple[Optional[bool], int, float, Giocatore]:
         """
         Tries to break the defense 1v1.
         If he wins -> attempts a close shot (or draws a foul).
@@ -1470,9 +1796,14 @@ class Partita:
             punteggio_dif = difensore.temp_abilita.perimeter_defense_rating
         
         t_cons = random.randint(4, 7)
+        if self._plan.kind != "normal":
+            t_cons = min(t_cons, self._planned_budget(shot_clock))  # a planned possession keeps a second for its shot
 
         if punteggio_att > punteggio_dif + random.randint(0, 15):
             self.log.append(f"({attaccante.nome} blows past his man!)")
+            # The move takes its seconds before the shot, so the shot is logged at the right time
+            self._aggiorna_tempo_possesso(t_cons)
+            t_cons = 0
             
             # Defensive help
             difensore_finale = difensore
@@ -1726,7 +2057,8 @@ class Partita:
 
         if random.uniform(0, 100) < prob:
             difensore.game_stats.falli_commessi += 1
-            self.team_fouls_quarter[difensore.squadra.nome] = self.team_fouls_quarter.get(difensore.squadra.nome, 0) + 1
+            self._count_team_foul(difensore.squadra.nome)
+            self._log_play('foul', difensore.squadra.nome, difensore.nome, f"Shooting foul on {attaccante.nome}")
             self.log.append(f"PERSONAL FOUL by {difensore.nome} on {attaccante.nome}!")
             
             if difensore.has_fouled_out:
@@ -1750,8 +2082,10 @@ class Partita:
         if not difensore: return True
         
         difensore.game_stats.falli_commessi += 1
-        team_fouls = self.team_fouls_quarter.get(difensore.squadra.nome, 0) + 1
-        self.team_fouls_quarter[difensore.squadra.nome] = team_fouls
+        self._log_play('foul', difensore.squadra.nome, difensore.nome, f"Personal foul ({action_name})")
+        # NBA: in the last 2:00 of a period the 2nd team foul already gives free throws
+        in_bonus = self._count_team_foul(difensore.squadra.nome)
+        team_fouls = self.team_fouls_quarter[difensore.squadra.nome]
         
         self.log.append(f"PERSONAL FOUL ({action_name}) on {difensore.nome} ({difensore.game_stats.falli_commessi} fouls, {team_fouls} team fouls this quarter)!")
         
@@ -1760,7 +2094,7 @@ class Partita:
             difensore.squadra.gestisci_uscita_giocatore(difensore)
             
         # Controllo BONUS (nella NBA dopo il 4° fallo di squadra nel quarto si va in lunetta)
-        if team_fouls > 4:
+        if in_bonus:
             self.log.append(f"({difensore.squadra.nome} in the BONUS: 2 free throws awarded to {attaccante.nome})")
             self._tiri_liberi(attaccante, 2)
             return False # Possession over
@@ -1803,8 +2137,7 @@ class Partita:
     def _calcola_help_def_chance(self, attaccante: Giocatore, squadra_att: Squadra, squadra_dif: Squadra) -> float:
         """Dynamically computes the probability of defensive help based on spacing and gravity."""
         help_def_chance = CONFIG.EVENTS.HELP_DEFENSE_CHANCE
-        poe_data = CONFIG.COACHINGTACTICS.POINTS_OF_EMPHASIS.get(squadra_dif.active_poe, {})
-        help_def_chance *= poe_data.get("logic_mods", {}).get("help_defense_chance_modifier", 1.0)
+        help_def_chance *= self._scheme_effect(squadra_dif, "help_defense_chance_modifier")
         
         tiratori = [p for p in squadra_att.giocatori_in_campo() if p.temp_abilita.three_point_shot_rating >= 82 and p.temp_tendenze.three_point_shot_tendency >= 60]
         if len(tiratori) >= 3:
@@ -1838,11 +2171,17 @@ class Partita:
         if self._shot_zone == 'rim': attaccante.game_stats.rim_fga += 1
         elif self._shot_zone == 'mid': attaccante.game_stats.mid_fga += 1
         if self._shot_clutch: attaccante.game_stats.clutch_fga += 1
+        # Court spot for the Courtside Live shot map (watched games only; descriptive, it changes nothing)
+        self._shot_info = None
+        if self.enable_play_log:
+            self._shot_info = sample_shot(self._log_rng, self._shot_zone,
+                                          shot_action(contesto, passatore, self._shot_zone), punti)
 
         if difensore:
             if punti == 3 and random.uniform(0, 100) < CONFIG.EVENTS.PERIMETER_BLOCK_CHANCE:
                 if self._risolvi_stoppata_perimetrale(attaccante, difensore):
                     self.log.append(f"INCREDIBLE! 3-point rejection by {difensore.nome} on {attaccante.nome}!")
+                    self._log_play('miss', attaccante.squadra.nome, attaccante.nome, "Blocked 3PT shot", shot=self._shot_info)
                     self._log_play('block', difensore.squadra.nome, difensore.nome, f"Blocked 3PT shot by {attaccante.nome}", difensore.nome)
                     return self._risolvi_rimbalzo(squadra_att, squadra_dif, attaccante, is_three_point=True)
             elif punti == 2:
@@ -1850,6 +2189,7 @@ class Partita:
                 if random.uniform(0, 100) < prob_tentativo:
                     if self._risolvi_stoppata(attaccante, difensore):
                         self.log.append(f"BLOCK by {difensore.nome} on {attaccante.nome}!")
+                        self._log_play('miss', attaccante.squadra.nome, attaccante.nome, "Blocked shot", shot=self._shot_info)
                         self._log_play('block', difensore.squadra.nome, difensore.nome, f"Blocked 2PT shot by {attaccante.nome}", difensore.nome)
                         return self._risolvi_rimbalzo(squadra_att, squadra_dif, attaccante, is_three_point=False)
 
@@ -1858,11 +2198,9 @@ class Partita:
         # -------------------------------------------------------------
         # Offensive and defensive tactical influence on shooting efficiency
         tp_dif = getattr(squadra_dif, 'tactical_plan', None)
-        poe_dif = getattr(squadra_dif, 'active_poe', 'Balanced Approach')
         scheme_dif = getattr(tp_dif, 'defensive_scheme', 'MAN_TO_MAN') if tp_dif else 'MAN_TO_MAN'
 
         tp_att = getattr(squadra_att, 'tactical_plan', None)
-        poe_att = getattr(squadra_att, 'active_poe', 'Balanced Approach')
 
         is_double_teamed = bool(hasattr(tp_dif, 'plan_vs') and attaccante.nome in tp_dif.plan_vs(squadra_att.nome)["double_teams"])
         fga_att = attaccante.game_stats.tiri_tentati_2 + attaccante.game_stats.tiri_tentati_3
@@ -1873,14 +2211,16 @@ class Partita:
             prob = self._era_prob_3pt_base
             rating_tiro = attaccante.temp_abilita.three_point_shot_rating
             rating_difesa = (difensore.temp_abilita.perimeter_defense_rating * 0.70 + difensore.temp_abilita.defensive_iq_rating * 0.30) if difensore else 50
-            if poe_dif == "Run Shooters Off the Line" or scheme_dif in ["ZONE_3_2", "FULL_PRESS"]:
+            if scheme_dif in ["ZONE_3_2", "FULL_PRESS"]:
                 prob -= 4.5
-            elif poe_dif == "Protect the Paint" or scheme_dif == "ZONE_2_3":
+            elif scheme_dif == "ZONE_2_3":
                 prob += 3.5
-            if poe_att == "Hunt for Threes" or (tp_att and tp_att.offensive_focus == "HUNT_THREES"):
+            if tp_att and tp_att.offensive_focus == "HUNT_THREES":
                 prob += 2.0
             if is_double_teamed:
                 prob -= 5.0
+            if self._plan.deny_three:
+                prob -= CONFIG.SITUATION.DENY_3PT_MAKE
         elif is_jumpshot_2pt:
             prob = 35.5 - (5.0 if is_forced else 0.0)
             rating_tiro = attaccante.temp_abilita.mid_range_shot_rating
@@ -1907,6 +2247,8 @@ class Partita:
             
             if is_forced:
                 prob -= 7.5
+            if contesto and contesto.get('is_short_two'):
+                prob -= CONFIG.SHOT_PROFILE.SHORT_TWO_MAKE_MALUS
                 
             if difensore:
                 rating_difesa = (difensore.temp_abilita.interior_defense_rating * 0.70 + difensore.temp_abilita.strength * 0.30)
@@ -1940,11 +2282,11 @@ class Partita:
                 prob += 3.5
 
             # Tactical modifiers on interior shots
-            if poe_dif == "Protect the Paint" or scheme_dif == "ZONE_2_3":
+            if scheme_dif == "ZONE_2_3":
                 prob -= 6.0
-            elif poe_dif == "Run Shooters Off the Line" or scheme_dif in ["ZONE_3_2", "FULL_PRESS"]:
+            elif scheme_dif in ["ZONE_3_2", "FULL_PRESS"]:
                 prob += 3.5
-            if poe_att == "Pound the Paint" or (tp_att and tp_att.offensive_focus == "POUND_PAINT"):
+            if tp_att and tp_att.offensive_focus == "POUND_PAINT":
                 prob += 2.5
             if is_double_teamed:
                 prob -= 5.5
@@ -1967,7 +2309,7 @@ class Partita:
                 self._canestro_segnato(attaccante, punti, passatore)
                 return False
             else:
-                self._log_play('miss', attaccante.squadra.nome, attaccante.nome, "Missed Close Shot")
+                self._log_play('miss', attaccante.squadra.nome, attaccante.nome, "Missed Close Shot", shot=self._shot_info)
                 return self._risolvi_rimbalzo(squadra_att, squadra_dif, attaccante, is_three_point=False)
 
         # OUTSIDE SHOT HANDLING (3PT and 2PT JUMPSHOT)
@@ -2023,7 +2365,7 @@ class Partita:
             return False
         else:
             shot_type = "3-pointer" if punti == 3 else "Jumpshot"
-            self._log_play('miss', attaccante.squadra.nome, attaccante.nome, f"Missed {shot_type}")
+            self._log_play('miss', attaccante.squadra.nome, attaccante.nome, f"Missed {shot_type}", shot=self._shot_info)
             return self._risolvi_rimbalzo(squadra_att, squadra_dif, attaccante, is_three_point=(punti == 3))
         
     def _gestisci_sostituzioni(self):
@@ -2059,8 +2401,7 @@ class Partita:
         
         # Steal attempt (subject to the defense's POE modifiers, e.g. Full-Court Press)
         steal_chance = cfg.STEAL_ATTEMPT_BASE_CHANCE * 1.35 * self._era_steal_mult
-        poe_data = CONFIG.COACHINGTACTICS.POINTS_OF_EMPHASIS.get(squadra_dif.active_poe, {})
-        steal_chance *= poe_data.get("logic_mods", {}).get("steal_attempt_modifier", 1.0)
+        steal_chance *= self._scheme_effect(squadra_dif, "steal_attempt_modifier")
         if random.uniform(0, 100) < steal_chance:
             prob_successo = 46 + ((difensore_attivo.temp_abilita.steal_rating - palleggiatore.temp_abilita.ball_handling) / cfg.STEAL_ABILITY_FACTOR)
             max_steals = getattr(cfg, 'MAX_STEALS_PER_GAME', 999)
@@ -2230,7 +2571,7 @@ class Partita:
                     foul_trouble_w = 0.30 if p.game_stats.falli_commessi >= 3 else 1.0
                     pesi_fallo.append(max(1.0, ftend * role_w * foul_trouble_w))
                 falloso = random.choices(candidati_fallosi, weights=pesi_fallo, k=1)[0]
-                self._risolvi_fallo_non_di_tiro(falloso, rimbalzista, subisce_squad, falloso_squad, "a rimbalzo")
+                self._risolvi_fallo_non_di_tiro(falloso, rimbalzista, subisce_squad, falloso_squad, "on the rebound")
 
         # PUTBACK TENDENCY
         if is_offensive_final and random.uniform(0, 100) < rimbalzista.temp_tendenze.putback_tendency:
@@ -2338,6 +2679,7 @@ class Partita:
             if clutch:
                 giocatore.game_stats.clutch_pts += punti_segnati
             self.punteggio[team.nome] += punti_segnati
+            self._note_run(team.nome, punti_segnati)
         self.log.append(f"{giocatore.nome} converts {punti_segnati}/{numero_tiri} free throws.")
         self._log_play('score', team.nome, giocatore.nome, f"Free Throws {punti_segnati}/{numero_tiri}")
 
@@ -2358,6 +2700,7 @@ class Partita:
         
         attaccante.game_stats.punti += punti
         self.punteggio[team.nome] += punti
+        self._note_run(team.nome, punti)
         
         if punti == 2:
             attaccante.game_stats.tiri_fatti_2 += 1
@@ -2371,7 +2714,12 @@ class Partita:
             attaccante.game_stats.clutch_pts += punti
         
         self.log.append(f"FIELD GOAL by {attaccante.nome} ({punti} PTS)!")
-        
+
+        # The assist roll comes before the log line, so the feed names only assists the box counts
+        assist_credited = bool(passatore) and self._risolvi_assist(passatore)
+        if assist_credited:
+            attaccante.game_stats.ast_fgm += 1
+
         # NBA TV Play-by-Play logging
         shot_type = "3-pointer" if punti == 3 else "basket"
         self._log_play(
@@ -2379,7 +2727,8 @@ class Partita:
             team=team.nome,
             player=attaccante.nome,
             detail=f"{punti}PT {shot_type}",
-            assist_by=passatore.nome if passatore else ""
+            assist_by=passatore.nome if assist_credited else "",
+            shot=getattr(self, '_shot_info', None)
         )
 
         # Check whether it is a "game winner"
@@ -2387,9 +2736,6 @@ class Partita:
             punteggio_attuale_att = self.punteggio[team.nome]
             if punteggio_prec_att <= punteggio_prec_dif and punteggio_attuale_att > punteggio_prec_dif:
                 self.ultimo_evento = f"GAME WINNER: {attaccante.nome} ({punti} points, {self.tempo_rimanente_secondi} sec remaining)"
-        
-        if passatore and self._risolvi_assist(passatore):
-            attaccante.game_stats.ast_fgm += 1
 
     def _risolvi_infortunio(self, giocatore: Optional[Giocatore]):
         """Rework v6.0: Realistic NBA injuries with vulnerability by age, high minutes and a 5-tier medical catalog."""

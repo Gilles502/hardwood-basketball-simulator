@@ -314,6 +314,31 @@ def generate_regular_season_news(east_teams, west_teams, mvp=None, season=None):
                  teams=[team], season=season, kind="award", tier=3, players=[mvp.nome])
 
 
+def generate_award_race_news(race, season=None):
+    """One award-race piece (main.Tournament.award_race): the MVP leaders with their odds, the Defensive Player
+    favourite, and the user's player when he is in the MVP top 5. False when there is no race yet."""
+    mvp, dpoy = race.get('mvp') or [], race.get('dpoy') or []
+    if not mvp:
+        return False
+    top = mvp[0]
+    if top['odds'] >= 50 or len(mvp) == 1:
+        title = f"{top['name']} is the MVP favourite"
+    else:
+        title = f"The MVP race: {top['name']} vs {mvp[1]['name']}"
+    others = ' and '.join(f"{r['name']} {r['odds']:.0f}%" for r in mvp[1:3])
+    excerpt = f"After {race['team_games']:.0f} games {top['name']} ({top['team']}) leads at {top['odds']:.0f}%"
+    excerpt += f", ahead of {others}." if others else "."
+    if dpoy:
+        excerpt += f" Defensive Player: {dpoy[0]['name']} {dpoy[0]['odds']:.0f}%."
+    mine = next((r for r in mvp[1:5] if r.get('is_user_team')), None)
+    if mine:
+        excerpt += f" Your {mine['name']} is No. {mine['rank']}."
+    players = [r['name'] for r in mvp[:3]] + ([dpoy[0]['name']] if dpoy else [])
+    teams = sorted({r['team'] for r in mvp[:3] if r.get('team')})
+    add_news("highlights", title, excerpt, teams=teams, season=season, kind="award", tier=2, players=players)
+    return True
+
+
 def generate_draft_news(picks, season=None):
     """The first three picks of the draft."""
     for i, pick in enumerate((picks or [])[:3]):

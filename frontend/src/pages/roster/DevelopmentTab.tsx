@@ -3,6 +3,8 @@ import { TrendingUp } from 'lucide-react';
 import { ModalShell } from '../../components/ModalShell';
 import type { PlayerDetails } from '../../store/leagueStore';
 import { normalizeRole } from '../../utils/roles';
+import { outlookLabel, outlookLine, outlookPace } from '../../utils/growthOutlook';
+import type { GrowthOutlook } from '../../utils/growthOutlook';
 
 /** One row of Giocatore.ovr_history (core/models.py record_ovr_milestone). */
 interface OvrEntry {
@@ -130,6 +132,24 @@ const RoomBar: React.FC<{ row: DevRow }> = ({ row }) => {
   );
 };
 
+// Growth this season: pace bar (share of a full-growth season) + the reasons in one line
+const GrowthCell: React.FC<{ outlook?: GrowthOutlook | null }> = ({ outlook }) => {
+  if (!outlook) return <span className="dv-room-note">–</span>;
+  const pace = outlookPace(outlook);
+  const line = outlookLine(outlook);
+  return (
+    <div className="dv-growth" title={line}>
+      <div className="dv-growth-top">
+        <div className="dv-room" role="img" aria-label={`Growth this season ${outlookLabel(outlook)}`}>
+          <i className={`dv-growth-fill${pace < 0.5 ? ' is-low' : ''}`} style={{ width: `${Math.round(pace * 100)}%` }} />
+        </div>
+        <b>{outlookLabel(outlook)}</b>
+      </div>
+      <span className={`dv-growth-why${outlook.potential_at_risk ? ' is-risk' : ''}`}>{line}</span>
+    </div>
+  );
+};
+
 const DevelopmentReport: React.FC<{ row: DevRow; onClose: () => void; onOpenProfile: () => void }> = ({ row, onClose, onOpenProfile }) => {
   const { player, history } = row;
   const attrChanges = Object.entries((player.last_progression?.attr_changes ?? {}) as Record<string, number>)
@@ -172,6 +192,12 @@ const DevelopmentReport: React.FC<{ row: DevRow; onClose: () => void; onOpenProf
             </>
           )}
         </section>
+        {player.growth_outlook && (
+          <section className="dv-paper">
+            <h3 className="dv-paper-title">Growth this season</h3>
+            <GrowthCell outlook={player.growth_outlook} />
+          </section>
+        )}
         <section className="dv-paper">
           <h3 className="dv-paper-title">Last offseason · attribute changes</h3>
           {attrChanges.length === 0 ? (
@@ -250,7 +276,7 @@ export const DevelopmentTab: React.FC<DevelopmentTabProps> = ({ roster, onOpenPl
         <table>
           <thead>
             <tr>
-              <th>Player</th><th>Pos</th><th>Age</th><th>Change</th><th>OVR</th><th>Last {TREND_SEASONS} seasons</th><th>POT</th><th>Room to grow</th><th>Stage</th>
+              <th>Player</th><th>Pos</th><th>Age</th><th>Change</th><th>OVR</th><th>Last {TREND_SEASONS} seasons</th><th>POT</th><th>Room to grow</th><th>Growth this season</th><th>Stage</th>
             </tr>
           </thead>
           <tbody>
@@ -271,6 +297,7 @@ export const DevelopmentTab: React.FC<DevelopmentTabProps> = ({ roster, onOpenPl
                 </td>
                 <td className="pc-pot">{row.pastPeak ? '–' : row.pot}</td>
                 <td><RoomBar row={row} /></td>
+                <td><GrowthCell outlook={row.player.growth_outlook} /></td>
                 <td><span className={`dv-stage is-${row.stage}`}>{STAGE_LABEL[row.stage]}</span></td>
               </tr>
             ))}

@@ -737,7 +737,7 @@ class TradeFinder:
         raw_picks = []
         active_draft = runtime_state.get_active_draft()
             
-        for year in range(1, 6):
+        for year in range(runtime_state.first_open_pick_year(), 6):
             for pick_key, owner in self.torneo.pick_ownership.get(year, {}).items():
                 if owner == team.nome:
                     if active_draft and getattr(active_draft, 'pick_corrente', 0) > 0 and year == 1:

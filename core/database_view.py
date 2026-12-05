@@ -6,7 +6,7 @@ per-game numbers in `stats_rs`/`stats_po` (most saves), season totals `pts`, `re
 2026-10-30 build on a full box-score line in `full_rs` (from 2026-11-15 also `full_po` for the playoffs). Every record becomes one "line" whose stat keys are League
 Analytics' (`pts_pg`, `ts_pct`, ...); a stat the record doesn't hold is None, never 0.
 """
-from core.analytics_view import ARCHIVE_KEYS, EXTRA_STAT_KEYS, LINE_STATS, player_stats
+from core.analytics_view import ARCHIVE_KEYS, EXTRA_STAT_KEYS, IMPACT_KEYS, LINE_STATS, player_stats
 from core.config import CONFIG
 from core.franchise_legacy import career_name
 from core.history_view import year_for
@@ -15,7 +15,7 @@ STAT_KEYS = (('gp', 'min', 'mpg')
              + tuple(f'{k}_{sfx}' for k in LINE_STATS for sfx in ('tot', 'pg', '36', '100'))
              + ('pm_tot', 'pm_pg', 'fg_pct', 'tp_pct', 'ft_pct', 'two_pct', 'ts_pct', 'efg_pct', 'tpa_rate', 'ft_rate',
                 'usg_pct', 'ast_pct', 'ato', 'gmsc', 'per')
-             + EXTRA_STAT_KEYS)
+             + IMPACT_KEYS + EXTRA_STAT_KEYS)
 # Old per-game record key -> line stat; the counting stats every format holds.
 OLD_PER_GAME = {'ppg': 'pts', 'rpg': 'reb', 'apg': 'ast', 'spg': 'stl', 'bpg': 'blk'}
 OLD_PCT = {'fg_pct': 'fg_pct', 'three_pct': 'tp_pct', 'ft_pct': 'ft_pct'}
@@ -152,8 +152,30 @@ def lines_of(records, kind, years, starting_year):
     return [ln for ln in out if ln is not None]
 
 
+def _career_impact(played, kind):
+    """(impact numbers, since): VORP and Win Shares summed and BPM minutes-weighted over the seasons that have them;
+    `since` is the first such season when an earlier played season has none (lines archived before 2026-12-01),
+    else None. All None when no season has them."""
+    have = [(r, _full(r, kind)) for r, _ln in played if (_full(r, kind) or {}).get('bpm') is not None]
+    out = dict.fromkeys(IMPACT_KEYS)
+    if not have:
+        return out, None
+    minutes = sum(f.get('min', 0) for _r, f in have)
+    for k in ('vorp', 'ows', 'dws', 'ws'):
+        out[k] = _r(sum(f.get(k) or 0 for _r, f in have))
+    for k in ('bpm', 'obpm', 'dbpm'):
+        out[k] = _r(sum((f.get(k) or 0) * f.get('min', 0) for _r, f in have) / minutes) if minutes else None
+    total_ws = sum(f.get('ws') or 0 for _r, f in have)
+    out['ws48'] = _r(total_ws * 48 / minutes, 3) if minutes else None
+    since = None
+    if len(have) < len(played):
+        since = min(r.get('stagione') or 0 for r, _f in have)
+    return out, since
+
+
 def career_line(records, kind):
-    """The career row: summed seasons. Full advanced numbers only when every season played has a full line."""
+    """The career row: summed seasons. Full advanced numbers only when every season played has a full line; impact
+    numbers over the seasons that have them, with `impact_since` when some don't."""
     played = [(r, ln) for r in _records(records) for ln in [season_line(r, kind, None)] if ln and ln['gp']]
     if not played:
         return None
@@ -168,7 +190,9 @@ def career_line(records, kind):
         pers = [(f.get('per'), f.get('min', 0)) for f in fulls]
         s['per'] = (_r(sum(p * m for p, m in pers) / minutes)
                     if minutes and all(p is not None for p, _m in pers) else None)
-        return {'gp': gp, 'seasons': seasons, 'full': True, 'est': False, 's': s}
+        impact, since = _career_impact(played, kind)
+        s.update(impact)
+        return {'gp': gp, 'seasons': seasons, 'full': True, 'est': False, 's': s, 'impact_since': since}
     s = dict.fromkeys(STAT_KEYS)
     s['gp'] = gp
     for k in LINE_STATS:
@@ -180,7 +204,10 @@ def career_line(records, kind):
         weighted = [(ln['s'][k], ln['gp']) for _r, ln in played if ln['s'][k] is not None]
         games = sum(g for _v, g in weighted)
         s[k] = _r(sum(v * g for v, g in weighted) / games) if games else None
-    return {'gp': gp, 'seasons': seasons, 'full': False, 'est': any(ln['est'] for _r, ln in played), 's': s}
+    impact, since = _career_impact(played, kind)
+    s.update(impact)
+    return {'gp': gp, 'seasons': seasons, 'full': False, 'est': any(ln['est'] for _r, ln in played), 's': s,
+            'impact_since': since}
 
 
 def award_counts(records):

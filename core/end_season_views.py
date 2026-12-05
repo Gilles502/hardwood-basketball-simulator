@@ -16,6 +16,7 @@ TROPHIES = (("mvp", "MVP", "mvp"), ("dpoy", "Defensive Player", "dpoy"), ("roy",
             ("all_star_mvp", "All-Star MVP", "all_star_mvp"))
 HONOUR_TEAMS = (("all_league_1st", "All-League 1st", "all_nba_1st"), ("all_league_2nd", "All-League 2nd", "all_nba_2nd"),
                 ("all_league_3rd", "All-League 3rd", "all_nba_3rd"), ("all_defense", "All-Defense", "all_defensive"),
+                ("all_defense_2nd", "All-Defense 2nd", "all_defensive_2nd"),
                 ("all_rookie", "All-Rookie", "all_rookie"))
 CONFERENCE_FINALS_LABEL = "Finali Conference"
 SAVED_ROUND_VERDICT = ((CONFERENCE_FINALS_LABEL, "Out in the conference finals"), (FINALS_LABEL, "Lost in the Finals"),

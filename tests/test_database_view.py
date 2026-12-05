@@ -6,7 +6,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.analytics_view import archive_lines, player_stats
+from core.analytics_view import IMPACT_KEYS, archive_lines, player_stats
 from core import database_view
 from core.config import Database
 from core.database_view import (STAT_KEYS, career_line, current_records, directory_view, finder_view, merged_careers,
@@ -37,6 +37,27 @@ class SeasonLineTests(unittest.TestCase):
     def test_stat_keys_match_player_stats(self):
         full = archive_lines(star_games())['Star']
         self.assertEqual(set(STAT_KEYS), set(player_stats(full)))
+
+    def test_season_line_impact_none_for_old(self):
+        ln = season_line(rec(3), 'rs', 2004)
+        for k in IMPACT_KEYS:
+            self.assertIsNone(ln['s'][k])
+
+    def test_career_impact_partial_since(self):
+        full = archive_lines(star_games())['Star']
+        old = dict(full)
+        for k in IMPACT_KEYS:
+            old.pop(k, None)
+        records = [rec(4, gp=2, full_rs=old), rec(5, gp=2, full_rs=full)]
+        car = career_line(records, 'rs')
+        self.assertAlmostEqual(car['s']['vorp'], full['vorp'], delta=1e-9)
+        self.assertEqual(car['impact_since'], 5)
+
+    def test_career_impact_full_has_no_marker(self):
+        full = archive_lines(star_games())['Star']
+        car = career_line([rec(4, gp=2, full_rs=full), rec(5, gp=2, full_rs=full)], 'rs')
+        self.assertAlmostEqual(car['s']['ws'], 2 * full['ws'], delta=1e-6)
+        self.assertIsNone(car['impact_since'])
 
     def test_old_record_line(self):
         ln = season_line(rec(3, gp=70, ppg=20.0), 'rs', 2004)

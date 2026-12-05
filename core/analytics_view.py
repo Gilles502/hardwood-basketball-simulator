@@ -9,6 +9,7 @@ the counted offensive rebounds, and assume CONFIG.ANALYTICS.OREB_SHARE of reboun
 from collections import defaultdict
 
 from core.config import CONFIG
+from core.impact_metrics import bpm_for_team, fit_win_scale, vorp, win_shares
 
 LINE_STATS = ('pts', 'reb', 'ast', 'stl', 'blk', 'to', 'pf', 'fgm', 'fga', 'tpm', 'tpa', 'ftm', 'fta')
 TEAM_STATS = ('min',) + LINE_STATS
@@ -24,6 +25,9 @@ EXTRA_STAT_KEYS = ('oreb_tot', 'oreb_pg', 'dreb_tot', 'dreb_pg', 'orb_pct', 'drb
 # Season sums kept in player_careers.json (`full_rs`): enough for player_stats() to rebuild the whole line.
 ARCHIVE_KEYS = (('gp', 'min', 'pm', 'on_poss') + LINE_STATS + ('tm_min', 'tm_fgm', 'tm_fga', 'tm_fta', 'tm_to')
                 + ('xgp',) + EXTRA_STATS + EXTRA_TEAM)
+# Impact metrics (core/impact_metrics.py): season values per player, archived in `full_rs` / `full_po`.
+IMPACT_KEYS = ('bpm', 'obpm', 'dbpm', 'vorp', 'ows', 'dws', 'ws', 'ws48')
+IMPACT_DIGITS = {'ws48': 3}
 PLAYER_PCT_KEYS = ('pts_pg', 'ts_pct', 'usg_pct', 'ast_pct', 'ato', 'reb_pg', 'stl_pg', 'blk_pg', 'gmsc', 'pm_pg')
 
 
@@ -107,12 +111,15 @@ def _totals(lines):
 
 
 def team_games(box_scores):
-    """Per team, its games in calendar order, each with both teams' summed totals and the shared possession count."""
+    """Per team, its games in calendar order, each with both teams' summed totals and the shared possession counts:
+    'poss' without offensive rebounds (player usage, per-100 lines and PER, as archived since 2026-11) and 'rposs'
+    the real count, FGA - ORB + 0.44 FTA + TOV (team pace, ORtg / DRtg, comparable with the real league)."""
     out = defaultdict(list)
     for g in sorted(box_scores.values(), key=lambda g: (g.get('day_index', 0), g.get('game_id', ''))):
         home, away = g['home_team'], g['away_team']
         tots = {'home_team': _totals(home['players']), 'away_team': _totals(away['players'])}
         poss = (_raw_poss(tots['home_team']) + _raw_poss(tots['away_team'])) / 2
+        rposs = sum(_real_poss(t, _tot_orb(t)) for t in tots.values()) / 2
         for key, other in (('home_team', 'away_team'), ('away_team', 'home_team')):
             me, them = g[key], g[other]
             out[me['name']].append({
@@ -120,7 +127,7 @@ def team_games(box_scores):
                 'home': key == 'home_team', 'opp': them['name'], 'pf': me.get('score', 0), 'pa': them.get('score', 0),
                 'quarters': list(me.get('quarters') or []), 'opp_quarters': list(them.get('quarters') or []),
                 'players': me['players'], 'opp_players': them['players'],
-                'tm': tots[key], 'opp_tm': tots[other], 'poss': poss})
+                'tm': tots[key], 'opp_tm': tots[other], 'poss': poss, 'rposs': rposs})
     return dict(out)
 
 
@@ -195,6 +202,7 @@ def player_stats(a):
     s['ato'] = _r(_div(a['ast'], a['to']), 2)
     s['gmsc'] = _r(game_score(a) / gp)
     s['per'] = None
+    s.update({k: (a[k] if k in a else None) for k in IMPACT_KEYS})   # archived lines carry them; live sums get them in players_view
     s.update(_extra_stats(a, gp, mins, tm_min))
     return s
 
@@ -267,15 +275,154 @@ def _per_estimates(accs, games_by_team):
     return {name: v * scale for name, (v, _m) in aper.items()}
 
 
+def _line_orb(p):
+    """A player line's offensive rebounds: counted, or OREB_SHARE of his rebounds for old box scores."""
+    return p['oreb'] if 'oreb' in p else CONFIG.ANALYTICS.OREB_SHARE * (p.get('reb') or 0)
+
+
+def _tot_orb(t):
+    """A team total's offensive rebounds (see _totals' 'x' flag), or OREB_SHARE of its rebounds."""
+    return t['oreb'] if t.get('x') else CONFIG.ANALYTICS.OREB_SHARE * t['reb']
+
+
+def _real_poss(t, orb):
+    """Real possessions (basketball-reference): FGA - ORB + FTA_WEIGHT x FTA + TOV. Team pace, ORtg / DRtg, the
+    league baseline and the impact formulas use it; player usage, per-100 lines and PER keep _raw_poss."""
+    return t['fga'] - orb + CONFIG.ANALYTICS.FTA_WEIGHT * t['fta'] + t['to']
+
+
+def _game_poss(g):
+    return (_real_poss(g['tm'], _tot_orb(g['tm'])) + _real_poss(g['opp_tm'], _tot_orb(g['opp_tm']))) / 2
+
+
+def _tsa(t):
+    return t['fga'] + CONFIG.ANALYTICS.FTA_WEIGHT * t['fta']
+
+
+def _sums(games, key):
+    """Season sums of one side ('tm' or 'opp_tm') of a team's games, with ORB/DRB counted or estimated."""
+    out = {k: sum(g[key][k] for g in games) for k in TEAM_STATS}
+    out['oreb'] = sum(_tot_orb(g[key]) for g in games)
+    out['dreb'] = out['reb'] - out['oreb']
+    return out
+
+
+def _stint_totals(games_by_team):
+    """(team, name) -> one player's sums with one team (keys as core/impact_metrics.py describes), with the team's
+    sums over the games he played and his share of each game's possessions."""
+    out = {}
+    for team, games in games_by_team.items():
+        for g in games:
+            tm = g['tm']
+            tm_orb = _tot_orb(tm)
+            poss = _game_poss(g)
+            for p in _played(g['players']):
+                a = out.get((team, p['name']))
+                if a is None:
+                    a = out[(team, p['name'])] = {'name': p['name'], 'team': team, 'pos': p.get('pos'), 'gp': 0,
+                                                  'min': 0.0, 'oreb': 0.0, 'dreb': 0.0, 'on_poss': 0.0,
+                                                  'tm_oreb': 0.0, 'tm_dreb': 0.0, **dict.fromkeys(LINE_STATS, 0),
+                                                  **{'tm_' + k: 0 for k in TEAM_STATS}}
+                a['gp'] += 1
+                a['min'] += p['min']
+                a['pos'] = p.get('pos') or a['pos']
+                for k in LINE_STATS:
+                    a[k] += p.get(k) or 0
+                orb = _line_orb(p)
+                a['oreb'] += orb
+                a['dreb'] += (p.get('reb') or 0) - orb
+                for k in TEAM_STATS:
+                    a['tm_' + k] += tm[k]
+                a['tm_oreb'] += tm_orb
+                a['tm_dreb'] += tm['reb'] - tm_orb
+                a['on_poss'] += poss * (p['min'] / (tm['min'] / 5) if tm['min'] else 0)
+    return out
+
+
+def _combine(parts):
+    """A player's season numbers from his stints: BPM/OBPM/DBPM minutes-weighted, VORP and Win Shares summed."""
+    minutes = sum(m['min'] for m in parts)
+    out = {k: (sum(m[k] * m['min'] for m in parts) / minutes if minutes else 0.0) for k in ('bpm', 'obpm', 'dbpm')}
+    for k in ('vorp', 'ows', 'dws', 'ws'):
+        out[k] = sum(m[k] for m in parts)
+    out['ws48'] = out['ws'] * 48 / minutes if minutes else 0.0
+    out['min'] = minutes
+    return out
+
+
+def impact_estimates(games_by_team):
+    """(name -> season impact numbers, (team, name) -> stint numbers with 'min' and 'gp') from BPM 2.0, Oliver
+    ratings and Win Shares; ({}, {}) when the league can't support them (no games or no possessions)."""
+    seasons = {}
+    lg_pts = lg_poss = lg_tsa = 0.0
+    team_games_n = 0
+    for team, games in games_by_team.items():
+        if not games:
+            continue
+        tm, op = _sums(games, 'tm'), _sums(games, 'opp_tm')
+        poss = sum(_game_poss(g) for g in games)
+        seasons[team] = (tm, op, poss, len(games))
+        lg_pts += tm['pts']
+        lg_poss += poss
+        lg_tsa += _tsa(tm)
+        team_games_n += len(games)
+    if not (lg_poss > 0 and lg_tsa > 0 and team_games_n):
+        return {}, {}
+    lg = {'ppp': lg_pts / lg_poss, 'ppg': lg_pts / team_games_n, 'pace': lg_poss / team_games_n}
+    if CONFIG.ANALYTICS.WS_FIT_TO_LEAGUE:
+        fit = fit_win_scale([(sum(1 for g in games_by_team[t] if g['pf'] > g['pa']), gp, tm['pts'] - op['pts'])
+                             for t, (tm, op, _poss, gp) in seasons.items()], lg['ppp'], lg['pace'])
+        if fit:
+            lg['mpw'], lg['gap'] = fit
+    lg_ppt = lg_pts / lg_tsa
+    by_team = defaultdict(list)
+    for (team, _name), st in _stint_totals(games_by_team).items():
+        if st['min'] > 0 and team in seasons:
+            by_team[team].append(st)
+    per_stint = {}
+    for team, stints in by_team.items():
+        tm, op, poss, gp = seasons[team]
+        if poss <= 0:
+            continue
+        for st in stints:
+            st.update({'ts_' + k: v for k, v in tm.items()})
+            st.update({'op_' + k: v for k, v in op.items()})
+            st['ts_poss'], st['ts_gp'] = poss, gp
+            team_tsa = st['tm_fga'] + CONFIG.ANALYTICS.FTA_WEIGHT * st['tm_fta']
+            st['tm_ppt'] = st['tm_pts'] / team_tsa if team_tsa else lg_ppt
+            st['lg_ppt'] = lg_ppt
+        rating = 100 * (tm['pts'] - op['pts']) / poss
+        off_rating = 100 * tm['pts'] / poss - 100 * lg['ppp']
+        for st, b in zip(stints, bpm_for_team(stints, rating, off_rating)):
+            m = dict(b)
+            m.update({k: v for k, v in win_shares(st, lg).items() if k in ('ows', 'dws', 'ws')})
+            m['vorp'] = vorp(m['bpm'], st['min'], st['ts_min'], gp)
+            m['min'], m['gp'] = st['min'], st['gp']
+            per_stint[(team, st['name'])] = m
+    parts = defaultdict(list)
+    for (_team, name), m in per_stint.items():
+        parts[name].append(m)
+    return {name: _combine(ms) for name, ms in parts.items()}, per_stint
+
+
+def _impact_line(m):
+    """The IMPACT_KEYS of one player's numbers, rounded (all None when he has none)."""
+    if not m:
+        return dict.fromkeys(IMPACT_KEYS)
+    return {k: _r(m[k], IMPACT_DIGITS.get(k, 1)) for k in IMPACT_KEYS}
+
+
 def archive_lines(box_scores):
     """Name -> the season sums player_stats() needs, plus PER and the teams in the order he played for them."""
     games_by_team = team_games(box_scores)
     accs = list(_player_totals(games_by_team).values())
     per = _per_estimates(accs, games_by_team)
+    impact, _stints = impact_estimates(games_by_team)
     out = {}
     for acc in accs:
         line = {k: (round(acc[k], 3) if isinstance(acc[k], float) else acc[k]) for k in ARCHIVE_KEYS}
         line['per'] = _r(per.get(acc['name']))
+        line.update(_impact_line(impact.get(acc['name'])))
         line['teams'] = list(acc['teams'])
         out[acc['name']] = line
     return out
@@ -286,16 +433,34 @@ def _season_start(date):
     return year if month >= 7 else year - 1
 
 
-def archive_for_rosters(box_scores, roster_names):
-    """archive_lines() for the season being archived: only the latest season's games (auto-sim used to keep older box
-    scores), and no line for a name on more than one roster (two players saved under one name share one line)."""
+def _latest_season(box_scores):
+    """Only the latest season's games (auto-sim used to keep older box scores)."""
     starts = {gid: _season_start(g['date']) for gid, g in box_scores.items() if g.get('date')}
     latest = max(starts.values(), default=None)
-    games = {gid: g for gid, g in box_scores.items() if starts.get(gid, latest) == latest}
+    return {gid: g for gid, g in box_scores.items() if starts.get(gid, latest) == latest}
+
+
+def _single_names(roster_names):
+    """Names on at most one roster (two players saved under one name share one box-score line)."""
     counts = {}
     for name in roster_names:
         counts[name] = counts.get(name, 0) + 1
-    return {name: ln for name, ln in archive_lines(games).items() if counts.get(name, 0) <= 1}
+    return {name for name, n in counts.items() if n <= 1}
+
+
+def archive_for_rosters(box_scores, roster_names):
+    """archive_lines() for the season being archived: only the latest season's games, and no line for a name on
+    more than one roster."""
+    single = _single_names(roster_names)
+    return {name: ln for name, ln in archive_lines(_latest_season(box_scores)).items() if name in single}
+
+
+def season_impact(box_scores, roster_names):
+    """Name -> the latest season's impact numbers (impact_estimates), for the awards and the award race; names on
+    more than one roster dropped, {} without box scores."""
+    single = _single_names(roster_names)
+    impact, _stints = impact_estimates(team_games(_latest_season(box_scores or {})))
+    return {name: m for name, m in impact.items() if name in single}
 
 
 PLAYOFF_ROUNDS = ('play_in', 'qf', 'sf', 'cf')
@@ -332,10 +497,12 @@ def players_view(box_scores, rostered, user_team):
     a = CONFIG.ANALYTICS
     accs = list(_player_totals(games_by_team).values())
     per = _per_estimates(accs, games_by_team)
+    impact, _stints = impact_estimates(games_by_team)
     rows = []
     for acc in accs:
         s = player_stats(acc)
         s['per'] = _r(per.get(acc['name']))
+        s.update(_impact_line(impact.get(acc['name'])))
         team_gp = len(games_by_team.get(acc['team'], []))
         qualified = acc['gp'] >= a.QUALIFY_GP_SHARE * team_gp and s['mpg'] >= a.QUALIFY_MPG
         rows.append({'name': acc['name'], 'team': acc['team'], 'teams': acc['teams'], 'pos': acc['pos'],
@@ -392,7 +559,7 @@ def _team_rows(games_by_team, conferences, user_team):
         tm = {k: sum(g['tm'][k] for g in games) for k in TEAM_STATS}
         op = {k: sum(g['opp_tm'][k] for g in games) for k in TEAM_STATS}
         pf, pa = sum(g['pf'] for g in games), sum(g['pa'] for g in games)
-        poss = sum(g['poss'] for g in games)
+        poss = sum(g['rposs'] for g in games)
         w = sum(1 for g in games if g['pf'] > g['pa'])
         ortg, drtg = _pct(pf, poss), _pct(pa, poss)
         s = {'ppg': _r(pf / gp), 'opp_ppg': _r(pa / gp), 'pace': _r(poss / gp), 'ortg': _r(ortg), 'drtg': _r(drtg),
@@ -451,6 +618,54 @@ def teams_view(box_scores, conferences, user_team):
 MONTH_LABELS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
 
 
+def team_season_archive(box_scores, bracket=None):
+    """Team -> its regular season for History's Greatest Teams: record, ORtg / DRtg / pace / net as the Teams view
+    shows them, the league averages and the values relative to them (rel_drtg > 0 = better defense than the league),
+    the playoff record, and its players' lines for the games they played for it (most minutes first, at most
+    CONFIG.HISTORY.GREATEST_ROSTER_LINES). Latest season's games only; {} without box scores."""
+    games_by_team = team_games(_latest_season(box_scores or {}))
+    games_by_team = {t: g for t, g in games_by_team.items() if g}
+    if not games_by_team:
+        return {}
+    rows, _exponent = _team_rows(games_by_team, {}, None)
+    all_games = [g for games in games_by_team.values() for g in games]
+    lg_pf, lg_poss = sum(g['pf'] for g in all_games), sum(g['rposs'] for g in all_games)
+    lg_ortg = _pct(lg_pf, lg_poss)
+    lg_ppg = lg_pf / len(all_games)
+    lg_pace = lg_poss / len(all_games)
+    _impact, stint_impact = impact_estimates(games_by_team)
+    stints = _stint_totals(games_by_team)
+    po = team_games(playoff_box_scores(bracket)) if bracket else {}
+    out = {}
+    for r in rows:
+        team, s = r['name'], r['s']
+        players = []
+        for (tm, name), st in stints.items():
+            if tm != team or not st['min']:
+                continue
+            m = stint_impact.get((tm, name)) or {}
+            gp = st['gp']
+            players.append({'name': name, 'pos': st['pos'], 'gp': gp, 'min': _r(st['min']), 'mpg': _r(st['min'] / gp),
+                            'pts_pg': _r(st['pts'] / gp), 'reb_pg': _r(st['reb'] / gp), 'ast_pg': _r(st['ast'] / gp),
+                            'ts_pct': _r(ts_pct(st['pts'], st['fga'], st['fta'])),
+                            'bpm': _r(m.get('bpm')), 'vorp': _r(m.get('vorp')), 'ws': _r(m.get('ws'))})
+        players.sort(key=lambda p: (-p['min'], p['name']))
+        po_games = po.get(team) or []
+        po_w = sum(1 for g in po_games if g['pf'] > g['pa'])
+        out[team] = {
+            'gp': r['gp'], 'w': r['w'], 'l': r['l'], 'ortg': s['ortg'], 'drtg': s['drtg'], 'pace': s['pace'],
+            'net': s['net'], 'ppg': s['ppg'], 'oppg': s['opp_ppg'],
+            'mov': _r(s['ppg'] - s['opp_ppg']) if s['ppg'] is not None and s['opp_ppg'] is not None else None,
+            'rel_ortg': _r(s['ortg'] - lg_ortg) if s['ortg'] is not None and lg_ortg is not None else None,
+            'rel_drtg': _r(lg_ortg - s['drtg']) if s['drtg'] is not None and lg_ortg is not None else None,
+            'rel_ppg': _r(s['ppg'] - lg_ppg, 2), 'rel_oppg': _r(lg_ppg - s['opp_ppg'], 2),
+            'lg_ortg': _r(lg_ortg), 'lg_drtg': _r(lg_ortg), 'lg_ppg': _r(lg_ppg), 'lg_pace': _r(lg_pace),
+            'po_w': po_w, 'po_l': len(po_games) - po_w,
+            'players': players[:CONFIG.HISTORY.GREATEST_ROSTER_LINES],
+        }
+    return out
+
+
 def _pulse(games):
     """League averages over a set of box scores (per team-game)."""
     n = len(games)
@@ -458,17 +673,19 @@ def _pulse(games):
         return None
     tot = dict.fromkeys(LINE_STATS, 0)
     pts = home_wins = 0
+    orb = 0.0
     for g in games:
         home_wins += g['home_team'].get('score', 0) > g['away_team'].get('score', 0)
         for key in ('home_team', 'away_team'):
             pts += g[key].get('score', 0)
+            orb += _tot_orb(_totals(g[key]['players']))
             for p in g[key]['players']:
                 for k in LINE_STATS:
                     tot[k] += p.get(k) or 0
-    poss = _raw_poss(tot)
+    poss = _real_poss(tot, orb)
     return {'games': n, 'ppg': _r(pts / (2 * n)), 'pace': _r(poss / (2 * n)), 'ortg': _r(_pct(pts, poss)),
             'efg': _r(efg_pct(tot['fgm'], tot['tpm'], tot['fga'])), 'ts': _r(ts_pct(pts, tot['fga'], tot['fta'])),
-            'tov_pct': _r(_pct(tot['to'], poss)), 'tpa_rate': _r(_pct(tot['tpa'], tot['fga'])),
+            'tov_pct': _r(_pct(tot['to'], _raw_poss(tot))), 'tpa_rate': _r(_pct(tot['tpa'], tot['fga'])),
             'home_win_pct': _r(100.0 * home_wins / n)}
 
 

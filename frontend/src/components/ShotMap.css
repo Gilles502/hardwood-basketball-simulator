@@ -1,0 +1,37 @@
+/* Courtside Live shot map. Tokens come from .ember-theme; home = orange, away = sky, like the Game flow chart. */
+
+.sm-root { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-sidebar); }
+.sm-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 6px; }
+.sm-cap { font-family: var(--font-display); font-size: 12px; font-weight: 700; letter-spacing: 1.6px; text-transform: uppercase; color: var(--text-muted); }
+.sm-legend { display: flex; gap: 12px; font-family: var(--font-display); font-size: 12px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--text-muted); }
+.sm-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.sm-legend .is-home { color: #ff8a4a; }
+.sm-legend .is-away { color: #7dd3fc; }
+.sm-key-made { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--text-secondary); }
+.sm-key-miss { font-style: normal; font-size: 15px; line-height: 1; color: var(--text-secondary); }
+.sm-empty { padding: 40px 12px; text-align: center; color: var(--text-muted); }
+
+.sm-court { display: block; width: 100%; height: auto; }
+.sm-floor { fill: #33251a; stroke: #c9a27a; stroke-width: 0.3; }
+.sm-paint { fill: rgba(255, 106, 26, 0.08); stroke: #c9a27a; stroke-width: 0.22; }
+.sm-line { fill: none; stroke: #c9a27a; stroke-width: 0.22; }
+.sm-dashed { stroke-dasharray: 0.8 0.8; opacity: 0.6; }
+.sm-board { stroke-width: 0.35; }
+.sm-rim { fill: none; stroke: #ff8a4a; stroke-width: 0.25; }
+
+.sm-shot.is-home { --sm-color: #ff6a1a; }
+.sm-shot.is-away { --sm-color: #7dd3fc; }
+.sm-made { fill: var(--sm-color); fill-opacity: 0.85; stroke: #14100d; stroke-width: 0.18; }
+.sm-miss { fill: none; stroke: var(--sm-color); stroke-width: 0.38; stroke-linecap: round; opacity: 0.75; }
+.sm-shot.is-latest .sm-made { fill-opacity: 1; stroke: #fff; stroke-width: 0.3; }
+.sm-shot.is-latest .sm-miss { opacity: 1; stroke-width: 0.5; }
+.sm-pulse { fill: none; stroke: var(--sm-color); stroke-width: 0.3; transform-box: fill-box; transform-origin: center; animation: sm-pulse 1.4s ease-out infinite; }
+
+@keyframes sm-pulse {
+  from { opacity: 1; transform: scale(0.6); }
+  to { opacity: 0; transform: scale(2); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sm-pulse { animation: none; opacity: 0.6; }
+}

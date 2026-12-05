@@ -2,6 +2,7 @@
 import React, { useEffect } from 'react';
 import { useLeagueStore } from '../store/leagueStore';
 import { TeamCrest } from '../components/TeamCrest';
+import { AwardRace } from './awards/AwardRace';
 import './dashboard/Dashboard.css'; // dash-header, shared with the Dashboard
 import './awards/Awards.css';
 
@@ -89,6 +90,14 @@ export const Awards: React.FC = () => {
 
   if (!premi || !premi.mvp) {
     const seasonOver = !['PRE_SEASON', 'ALL_STAR_BREAK'].includes(leagueData.league_state);
+    if (!seasonOver) {
+      return (
+        <div className="aw-root">
+          {header}
+          <AwardRace />
+        </div>
+      );
+    }
     return (
       <div className="aw-root">
         {header}
@@ -108,6 +117,7 @@ export const Awards: React.FC = () => {
   const mvp: AwardWinner = premi.mvp;
   const allLeague: AllTeamPlayer[][] = premi.all_nba || [];
   const allDefensive: AllTeamPlayer[] = premi.all_defensive || [];
+  const allDefensive2nd: AllTeamPlayer[] = premi.all_defensive_2nd || [];
   const allRookie: AllTeamPlayer[] = premi.all_rookie || [];
 
   // Your team's honours: individual awards first, then team selections.
@@ -120,7 +130,8 @@ export const Awards: React.FC = () => {
     });
     allLeague.forEach((team, i) => team.filter((p) => p.squadra === userTeam)
       .forEach((p) => honours.push({ label: `All-League ${TEAM_TITLES[i].replace(' team', '')}`, name: p.nome })));
-    allDefensive.filter((p) => p.squadra === userTeam).forEach((p) => honours.push({ label: 'All-Defensive', name: p.nome }));
+    allDefensive.filter((p) => p.squadra === userTeam).forEach((p) => honours.push({ label: 'All-Defensive 1st', name: p.nome }));
+    allDefensive2nd.filter((p) => p.squadra === userTeam).forEach((p) => honours.push({ label: 'All-Defensive 2nd', name: p.nome }));
     allRookie.filter((p) => p.squadra === userTeam).forEach((p) => honours.push({ label: 'All-Rookie', name: p.nome }));
   }
 
@@ -241,8 +252,9 @@ export const Awards: React.FC = () => {
       )}
 
       {(allDefensive.length > 0 || allRookie.length > 0) && (
-        <div className="aw-grid-2">
-          {allDefensive.length > 0 && roster('All-Defensive', 'Defense', allDefensive)}
+        <div className={allDefensive2nd.length > 0 ? 'aw-grid-3' : 'aw-grid-2'}>
+          {allDefensive.length > 0 && roster(allDefensive2nd.length > 0 ? 'All-Defensive 1st' : 'All-Defensive', 'Defense', allDefensive)}
+          {allDefensive2nd.length > 0 && roster('All-Defensive 2nd', 'Defense', allDefensive2nd)}
           {allRookie.length > 0 && roster('All-Rookie', 'First-year players', allRookie)}
         </div>
       )}

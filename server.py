@@ -1746,13 +1746,17 @@ def simula_playoff_turno():
     bulk = data.get("bulk", False)
     watch_series_id = data.get("watch_series_id", None)
     
-    # 1. If the state is REGULAR_SEASON_END, we set up the playoffs and enter PLAYOFFS_IN_PROGRESS
+    # 1. If the state is REGULAR_SEASON_END, we set up the playoffs (bracket or play-in) and enter
+    # PLAYOFFS_IN_PROGRESS. Entering plays no game: it used to run simula_turno_playoff here, which played the whole
+    # first round with the play-in off (and the first play-in game, unwatched, with it on). A bulk or watch request
+    # goes on to play like any later one.
     if LEAGUE_STATE == "REGULAR_SEASON_END":
         SIMULATION_TOURNAMENT._setup_playoffs()
-        SIMULATION_TOURNAMENT.simula_turno_playoff()
         LEAGUE_STATE = "PLAYOFFS_IN_PROGRESS"
-        
-    elif LEAGUE_STATE == "PLAYOFFS_IN_PROGRESS":
+        if not bulk and not watch_series_id:
+            return jsonify(get_lean_league_data_payload())
+
+    if LEAGUE_STATE == "PLAYOFFS_IN_PROGRESS":
         # If we are in PLAY_IN, we keep simulating one play-in game at a time (or do bulk if requested)
         watch_result = None
         if SIMULATION_TOURNAMENT.playoff_state == "PLAY_IN":
@@ -3176,6 +3180,7 @@ def nuova_stagione():
         SIMULATION_TOURNAMENT.most_improved_player = None
         SIMULATION_TOURNAMENT.all_nba_teams = []
         SIMULATION_TOURNAMENT.all_defensive_team = []
+        SIMULATION_TOURNAMENT.all_defensive_team_2nd = []
         SIMULATION_TOURNAMENT.all_rookie_team = []
 
         # Reset simulation flags & logs
@@ -3184,6 +3189,7 @@ def nuova_stagione():
         SIMULATION_TOURNAMENT._current_gameday = 0
         SIMULATION_TOURNAMENT.current_day = 0
         SIMULATION_TOURNAMENT.box_scores = {}
+        SIMULATION_TOURNAMENT.award_race_news_done = []
 
         # Reset team records
         for squadra in SIMULATION_TOURNAMENT.squadre:
@@ -3501,6 +3507,35 @@ def get_history():
     from core.history_view import championship_history
     data = _read_historical_json("league_history.json", [])
     return jsonify(championship_history(data if isinstance(data, list) else [], _user_team_name()))
+
+@app.route('/api/history/greatest-teams', methods=['GET'])
+def get_greatest_teams():
+    """History > Greatest Teams: every team season on file against its own league (core/greatest_teams_view.py)."""
+    from core.greatest_teams_view import greatest_teams_view
+    data = _read_historical_json("league_history.json", [])
+    return jsonify(greatest_teams_view(data if isinstance(data, list) else [], _user_team_name(),
+                                       getattr(SIMULATION_TOURNAMENT, 'starting_year', None)))
+
+@app.route('/api/history/team-season', methods=['GET'])
+def get_team_season():
+    """One team season's card for Greatest Teams: ?season=N&team=Name."""
+    from core.greatest_teams_view import team_season_card
+    season = request.args.get('season', type=int)
+    team = request.args.get('team', '')
+    data = _read_historical_json("league_history.json", [])
+    careers = _read_historical_json("player_careers.json", {})
+    card = team_season_card(data if isinstance(data, list) else [], careers if isinstance(careers, dict) else {},
+                            season, team, _user_team_name(), getattr(SIMULATION_TOURNAMENT, 'starting_year', None))
+    if card is None:
+        return jsonify({"error": "Team season not found"}), 404
+    return jsonify(card)
+
+@app.route('/api/awards/race', methods=['GET'])
+def get_award_race():
+    """MVP and Defensive Player race (main.Tournament.award_race) for the Awards page."""
+    if not SIMULATION_TOURNAMENT:
+        return jsonify({"error": "No league loaded"}), 400
+    return jsonify(SIMULATION_TOURNAMENT.award_race())
 
 @app.route('/api/hall-of-fame', methods=['GET'])
 def get_hall_of_fame():
@@ -4746,7 +4781,7 @@ def get_tradeable_players_list():
     picks = []
     season_num = getattr(SIMULATION_TOURNAMENT, 'season_number', 1)
     starting_year = getattr(SIMULATION_TOURNAMENT, 'starting_year', 2025)
-    for year in range(1, 6):
+    for year in range(runtime_state.first_open_pick_year(), 6):
         draft_cal_year = starting_year + season_num + year - 1
         for pick_key, owner in SIMULATION_TOURNAMENT.pick_ownership.get(year, {}).items():
             if owner == user_team.nome:
@@ -4831,7 +4866,7 @@ def get_user_trade_info():
         season_num = getattr(SIMULATION_TOURNAMENT, 'season_number', 1)
         starting_year = getattr(SIMULATION_TOURNAMENT, 'starting_year', 2025)
         
-        for year in range(1, 6):
+        for year in range(runtime_state.first_open_pick_year(), 6):
             draft_cal_year = starting_year + season_num + year - 1
             for pick_key, owner in SIMULATION_TOURNAMENT.pick_ownership.get(year, {}).items():
                 if owner == team.nome:
@@ -5073,7 +5108,7 @@ def get_team_strategy_intel():
 
     # Draft Picks Owned
     picks_owned = []
-    for y in range(1, 6):
+    for y in range(runtime_state.first_open_pick_year(), 6):
         for pk, owner in SIMULATION_TOURNAMENT.pick_ownership.get(y, {}).items():
             if owner == team.nome:
                 prot = SIMULATION_TOURNAMENT.pick_protections.get(y, {}).get(pk, "Unprotected")
@@ -5403,6 +5438,19 @@ def execute_user_trade():
 # ### TEAM MANAGER ENDPOINTS ###
 # =============================================================================
 
+def _tactics_numbers() -> dict:
+    """The Playbook's real numbers (CONFIG.COACHINGTACTICS), so the labels never drift from the engine."""
+    ct = CONFIG.COACHINGTACTICS
+    return {
+        "option_focus_bonus": list(ct.OPTION_FOCUS_BONUS),
+        "touch_orchestrator_mult": dict(ct.TOUCH_ORCHESTRATOR_MULT),
+        "touch_focus_bonus": dict(ct.TOUCH_FOCUS_BONUS),
+        "first_option_orchestrator_mult": ct.FIRST_OPTION_ORCHESTRATOR_MULT,
+        "ball_handler_mult": ct.BALL_HANDLER_MULT,
+        "ball_handler_2_mult": ct.BALL_HANDLER_2_MULT,
+    }
+
+
 @app.route('/api/team-manager/info', methods=['GET'])
 def get_team_manager_info():
     global SIMULATION_TOURNAMENT
@@ -5428,6 +5476,7 @@ def get_team_manager_info():
             "valutazioni_posizionali": getattr(p, 'valutazioni_posizionali', {}),
             "ruolo_originale": getattr(p, 'ruolo_originale', None),
             "ovr_if_role": {r: p.ovr_at_role(r) for r in ROLES},   # OVR after a role change (capped)
+            "growth_outlook": simulation_logic.player_growth_outlook(p),
         })
         
     coach_data = None
@@ -5462,7 +5511,9 @@ def get_team_manager_info():
         "offensive_first_option": getattr(tp, 'offensive_first_option', None) if tp else None,
         "offensive_second_option": getattr(tp, 'offensive_second_option', None) if tp else None,
         "offensive_third_option": getattr(tp, 'offensive_third_option', None) if tp else None,
-        "player_touch_modifiers": getattr(tp, 'player_touch_modifiers', {}) if tp else {}
+        "player_touch_modifiers": getattr(tp, 'player_touch_modifiers', {}) if tp else {},
+        "ball_handler": getattr(tp, 'ball_handler', None) if tp else None,
+        "ball_handler_2": getattr(tp, 'ball_handler_2', None) if tp else None
     }
 
     return jsonify({
@@ -5472,8 +5523,8 @@ def get_team_manager_info():
         "roster": roster_data,
         "coach": coach_data,
         "coach_styles": styles_data,
+        "tactics_numbers": _tactics_numbers(),
         "user_custom_lineup": getattr(user_team, 'user_custom_lineup', {}),
-        "active_poe": getattr(user_team, 'active_poe', 'Balanced Approach'),
         "tactical_plan": tactical_plan_data
     })
 
@@ -5998,7 +6049,8 @@ def save_lineup():
                     del user_team.user_custom_lineup[pos]
             else:
                 user_team.user_custom_lineup[pos] = player_name
-                
+
+    user_team.planned_lineup = {}   # the last game's five (absent starters replaced) must not hide the new choice
     user_team.scegli_quintetto_iniziale()
     return jsonify({
         "success": True,
@@ -6007,29 +6059,6 @@ def save_lineup():
     })
 
 
-@app.route('/api/team-manager/save-poe', methods=['POST'])
-def save_poe():
-    global SIMULATION_TOURNAMENT
-    if not SIMULATION_TOURNAMENT:
-        return jsonify({"error": "Simulation not initialized"}), 500
-        
-    user_team = SIMULATION_TOURNAMENT.squadra_giocatore
-    if not user_team:
-        return jsonify({"error": "No team selected"}), 400
-        
-    data = request.get_json() or {}
-    poe = data.get('poe')
-    
-    from core.config import CONFIG
-    if poe in CONFIG.COACHINGTACTICS.POINTS_OF_EMPHASIS:
-        user_team.active_poe = poe
-        return jsonify({
-            "success": True,
-            "message": f"Point of Emphasis impostato su '{poe}' con successo!",
-            "active_poe": user_team.active_poe
-        })
-        
-    return jsonify({"error": "Point of Emphasis non valido."}), 400
 
 
 @app.route('/api/team-manager/auto-rotate', methods=['POST'])
@@ -7445,11 +7474,10 @@ def save_team_game_plan():
 
     data = request.get_json() or {}
     
-    if "active_poe" in data:
-        sq.active_poe = data["active_poe"]
         
     if "custom_lineup" in data:
         sq.user_custom_lineup = normalize_role_keys(data["custom_lineup"])
+        sq.planned_lineup = {}   # the last game's five must not hide the new choice
 
     if "minutes" in data:
         minutes_map = data["minutes"]
@@ -7478,6 +7506,8 @@ def save_team_game_plan():
         sq.tactical_plan.offensive_second_option = tp_data.get("offensive_second_option", getattr(sq.tactical_plan, 'offensive_second_option', None))
         sq.tactical_plan.offensive_third_option = tp_data.get("offensive_third_option", getattr(sq.tactical_plan, 'offensive_third_option', None))
         sq.tactical_plan.player_touch_modifiers = tp_data.get("player_touch_modifiers", getattr(sq.tactical_plan, 'player_touch_modifiers', {}))
+        sq.tactical_plan.ball_handler = tp_data.get("ball_handler", getattr(sq.tactical_plan, 'ball_handler', None)) or None
+        sq.tactical_plan.ball_handler_2 = tp_data.get("ball_handler_2", getattr(sq.tactical_plan, 'ball_handler_2', None)) or None
 
     # Immediately persist the changes to the active save
     auto_save_active_game()
@@ -8133,7 +8163,7 @@ def export_season_data():
         "Champion", "Finals MVP", "MVP", "Defensive Player of the Year",
         "Rookie of the Year", "Sixth Man of the Year", "Most Improved Player",
         "All-NBA First Team", "All-NBA Second Team", "All-NBA Third Team",
-        "All-Defensive Team", "All-Rookie Team", "All-Star Starter",
+        "All-Defensive First Team", "All-Defensive Second Team", "All-Rookie Team", "All-Star Starter",
         "All-Star Reserve", "All-Star MVP", "3PT Contest Winner", "Dunk Contest Winner"
     ]
 
@@ -8141,7 +8171,8 @@ def export_season_data():
         "MVP": "MVP", "Finals MVP": "Finals MVP", "DPOY": "Defensive Player of the Year",
         "6th Man": "Sixth Man of the Year", "ROY": "Rookie of the Year", "MIP": "Most Improved Player",
         "All-NBA 1st": "All-NBA First Team", "All-NBA 2nd": "All-NBA Second Team",
-        "All-NBA 3rd": "All-NBA Third Team", "All-Defensive": "All-Defensive Team",
+        "All-NBA 3rd": "All-NBA Third Team", "All-Defensive": "All-Defensive First Team",
+        "All-Defensive 2nd": "All-Defensive Second Team",
         "All-Rookie": "All-Rookie Team", "All-Star Starter": "All-Star Starter",
         "All-Star": "All-Star Reserve", "All-Star MVP": "All-Star MVP",
         "3PT Contest Winner": "3PT Contest Winner", "Dunk Contest Winner": "Dunk Contest Winner"

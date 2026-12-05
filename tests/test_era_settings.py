@@ -54,8 +54,8 @@ class EraCurves(unittest.TestCase):
     def test_pace_rises_from_2002_to_today(self):
         pace = [league(y).get_era_pace_factor() for y in (2002, 2010, 2016, 2020, 2025)]
         self.assertEqual(pace, sorted(pace))
-        self.assertAlmostEqual(pace[0], 0.912, places=3)
-        self.assertAlmostEqual(pace[-1], 1.024, places=3)
+        self.assertAlmostEqual(pace[0], 0.942, places=3)
+        self.assertAlmostEqual(pace[-1], 1.030, places=3)
 
     def test_three_point_volume_reaches_modern_levels_in_a_2002_league(self):
         mult = {y: league(y).get_era_3pt_multiplier() for y in (2002, 2010, 2020, 2025)}

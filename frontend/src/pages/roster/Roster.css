@@ -337,6 +337,15 @@
 .dv-room-left { background: repeating-linear-gradient(45deg, #e0540a 0 3px, rgba(224, 84, 10, 0.35) 3px 6px); }
 .dv-room-note { font-size: 12px; font-style: italic; color: #6d5640; white-space: nowrap; }
 
+.dv-growth { display: flex; flex-direction: column; gap: 2px; min-width: 180px; }
+.dv-growth-top { display: flex; align-items: center; gap: 8px; }
+.dv-growth-top .dv-room { width: 90px; }
+.dv-growth-top b { font-size: 13px; }
+.dv-growth-fill { left: 0; background: #1f9d55; }
+.dv-growth-fill.is-low { background: #e0540a; }
+.dv-growth-why { font-size: 11px; color: #6d5640; }
+.dv-growth-why.is-risk { color: #c0392b; }
+
 .dv-stage { padding: 0 6px; border-radius: 3px; font-family: var(--font-display); font-size: 12px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; }
 .dv-stage.is-rising { background: #1f9d55; color: #f7efe2; }
 .dv-stage.is-prime { background: #5b4636; color: #f7efe2; }

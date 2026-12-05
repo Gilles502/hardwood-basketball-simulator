@@ -131,12 +131,14 @@ def _save_player_awards(cursor, player: Giocatore, player_id: int, torneo: 'Tour
     if getattr(torneo, 'rookie_of_the_year', None) and torneo.rookie_of_the_year.nome == player.nome:
         awards.append("ROY")
     
-    for i, team in enumerate(torneo.all_nba_teams):
+    for label, team in zip(("All-NBA 1st", "All-NBA 2nd", "All-NBA 3rd"), torneo.all_nba_teams):
         if player in team:
-            awards.append(f"All-NBA {i+1}st")
+            awards.append(label)
     
     if player in getattr(torneo, 'all_defensive_team', []):
         awards.append("All-Defensive")
+    elif player in getattr(torneo, 'all_defensive_team_2nd', []):
+        awards.append("All-Defensive 2nd")
     if player in getattr(torneo, 'all_rookie_team', []):
         awards.append("All-Rookie")
             

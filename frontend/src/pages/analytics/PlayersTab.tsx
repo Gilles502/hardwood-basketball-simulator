@@ -86,9 +86,16 @@ const COLUMNS: Record<View, Column<PlayerRow>[]> = {
   ],
   impact: [
     stat('gp', 'GP', { digits: 0, keep: true }), stat('mpg', 'MIN', { keep: true }),
-    stat('gmsc', 'GmSc', { keep: true, pctKey: 'gmsc' }), stat('per', 'PER (est.)', { keep: true }),
-    stat('pm_pg', '+/- PER GAME', { signed: true, keep: true, pctKey: 'pm_pg' }), stat('pm_tot', '+/- TOTAL', { signed: true, digits: 0 }),
-    stat('pts_pg', 'PTS', { pctKey: 'pts_pg' }), stat('usg_pct', 'USG%', { pctKey: 'usg_pct' }),
+    stat('bpm', 'BPM', { signed: true, keep: true, title: 'Box Plus/Minus: points per 100 possessions above an average player (0 = average, +8 = MVP level)' }),
+    stat('obpm', 'OBPM', { signed: true, title: 'Offensive Box Plus/Minus: the offensive part of BPM' }),
+    stat('dbpm', 'DBPM', { signed: true, title: 'Defensive Box Plus/Minus: the defensive part of BPM (BPM minus OBPM)' }),
+    stat('vorp', 'VORP', { keep: true, title: 'Value over a replacement player (BPM -2.0), scaled to the minutes played' }),
+    stat('ows', 'OWS', { title: 'Offensive Win Shares: wins produced by his offense' }),
+    stat('dws', 'DWS', { title: 'Defensive Win Shares: wins produced by his defense (the core of the Defensive Player vote)' }),
+    stat('ws', 'WS', { keep: true, title: 'Win Shares: wins this player produced (offense + defense)' }),
+    stat('ws48', 'WS/48', { digits: 3, title: 'Win Shares per 48 minutes (.100 = average)' }),
+    stat('per', 'PER (est.)', { keep: true }), stat('gmsc', 'GmSc', { pctKey: 'gmsc' }),
+    stat('pm_pg', '+/- PER GAME', { signed: true, pctKey: 'pm_pg' }),
   ],
 };
 
@@ -102,7 +109,7 @@ const TILES: Record<View, [string, string, number, string][]> = {
   rebounding: [['Rebounds', 'reb_pg', 1, ''], ['Offensive', 'oreb_pg', 1, ''], ['Defensive', 'dreb_pg', 1, ''], ['ORB%', 'orb_pct', 1, '%'], ['DRB%', 'drb_pct', 1, '%'], ['Offensive total', 'oreb_tot', 0, '']],
   clutch: [['Clutch points', 'clutch_pts_tot', 0, ''], ['Clutch PPG', 'clutch_pts_pg', 1, ''], ['Clutch FG%', 'clutch_fg_pct', 1, '%'], ['Clutch minutes', 'clutch_min', 1, ''], ['Points', 'pts_pg', 1, ''], ['True shooting', 'ts_pct', 1, '%']],
   advanced: [['Points', 'pts_pg', 1, ''], ['True shooting', 'ts_pct', 1, '%'], ['Usage', 'usg_pct', 1, '%'], ['Assist %', 'ast_pct', 1, '%'], ['Game Score', 'gmsc', 1, ''], ['On-court +/-', 'pm_pg', 1, '±']],
-  impact: [['Game Score', 'gmsc', 1, ''], ['PER (est.)', 'per', 1, ''], ['On-court +/-', 'pm_pg', 1, '±'], ['Total +/-', 'pm_tot', 0, '±'], ['Minutes', 'min', 0, ''], ['Usage', 'usg_pct', 1, '%']],
+  impact: [['BPM', 'bpm', 1, '±'], ['VORP', 'vorp', 1, ''], ['Win Shares', 'ws', 1, ''], ['WS/48', 'ws48', 3, ''], ['PER (est.)', 'per', 1, ''], ['Game Score', 'gmsc', 1, '']],
 };
 
 const lastName = (name: string) => name.split(' ').slice(1).join(' ') || name;

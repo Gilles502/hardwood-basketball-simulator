@@ -312,3 +312,16 @@
   .rb-book, .lb-layout { grid-template-columns: minmax(0, 1fr); }
   .lb-card { position: static; }
 }
+
+/* Greatest Teams: the All-Time Leaders layout, a team-season card with its roster */
+.gt-select { padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-card); color: var(--text-primary); font: inherit; font-size: 13px; }
+.gt-check { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--text-secondary); cursor: pointer; }
+.gt-note { margin: -4px 0 0; font-size: 12.5px; color: var(--text-muted); }
+.gt-est { font-family: var(--font-sans); font-size: 11px; font-weight: 500; color: var(--text-muted); }
+.gt-card-head { display: flex; align-items: center; gap: 10px; margin: 4px 0; }
+.gt-card .lb-card-name { font-size: 30px; }
+.gt-roster { width: 100%; margin-top: 10px; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.gt-roster th { padding: 4px 5px; font-family: var(--font-display); font-size: 11px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; color: #6d5640; text-align: right; border-bottom: 1px solid #cdb792; }
+.gt-roster td { padding: 4px 5px; text-align: right; border-bottom: 1px dashed rgba(26, 19, 14, 0.14); white-space: nowrap; }
+.gt-roster .is-left { text-align: left; }
+.gt-roster small { margin-left: 5px; color: #8a7a68; font-size: 11px; }

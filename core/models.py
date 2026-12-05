@@ -8,6 +8,7 @@ from typing import Any, List, Optional, Dict, Tuple
 
 from .config import CONFIG
 from .roles import normalize_role, normalize_role_keys
+from .growth import playing_time_factor, performance_multiplier, potential_at_risk
 
 # Import Partita and Tournament for type hinting
 from typing import TYPE_CHECKING
@@ -24,13 +25,7 @@ if TYPE_CHECKING:
 ACTIVE_TOURNAMENT = None
 
 # Rating penalty when a player (row = his role) plays another position (column). Roles: core/roles.py
-POSITION_COMPATIBILITY_PENALTY = {
-    'PG': {'PG': 0, 'SG': 4, 'SF': 15, 'PF': 28, 'C': 40},
-    'SG': {'PG': 5, 'SG': 0, 'SF': 5,  'PF': 22, 'C': 40},
-    'SF': {'PG': 25, 'SG': 6, 'SF': 0,  'PF': 6,  'C': 22},
-    'PF': {'PG': 35, 'SG': 25, 'SF': 8,  'PF': 0,  'C': 4},
-    'C':  {'PG': 40, 'SG': 35, 'SF': 20, 'PF': 5,  'C': 0},
-}
+POSITION_COMPATIBILITY_PENALTY = CONFIG.COACHING.POSITION_COMPATIBILITY_PENALTY
 
 MATCHUP_FALLBACK_MAP: Dict[str, Tuple[str, ...]] = {
     'PG': ('PG', 'SG', 'SF'),
@@ -766,6 +761,9 @@ class TacticalPlan:
     offensive_second_option: Optional[str] = None  # 2nd designated shot option
     offensive_third_option: Optional[str] = None   # 3rd designated shot option
     player_touch_modifiers: Dict[str, str] = field(default_factory=dict) # player_name -> "GO_TO_GUY" | "ROOKIE_FOCUS" | "SECONDARY" | "ROLE_PLAYER" | "DEFENSE_ONLY"
+    # Who brings the ball up and calls the play (Playbook); None = picked from skills and touch roles as before
+    ball_handler: Optional[str] = None
+    ball_handler_2: Optional[str] = None
     # Per-opponent defense, set on the Opponent tab and used only against that team:
     # team name -> {"matchups": {their_player_name: my_defender_name}, "double_teams": [their_player_name, ...]}
     opponent_plans: Dict[str, Dict[str, Any]] = field(default_factory=dict)
@@ -992,11 +990,19 @@ class Giocatore:
     def calcola_pvs(self, scales: Optional[Dict[str, float]] = None):
         """Performance score of the season. `scales` (league_season_scales) puts the production on the reference
         era's level: without it a modern season's pace lifted every PVS over the OVR and fed OVR inflation."""
+        off_pvs, def_pvs, total = self._pvs_parts(scales)
+        self.performance_scores = PerformanceScores(off_pvs, def_pvs, total)
+
+    def pvs_preview(self, scales: Optional[Dict[str, float]] = None) -> float:
+        """The total PVS calcola_pvs would set now, without writing it (growth outlook during the season)."""
+        return self._pvs_parts(scales)[2]
+
+    def _pvs_parts(self, scales: Optional[Dict[str, float]] = None) -> Tuple[float, float, float]:
+        """(offensive, defensive, total) PVS of the season so far."""
         stats = self.season_stats
         if stats.partite_giocate < 5 or stats.minuti_giocati < 100:
             base_score = float(self.ovr)
-            self.performance_scores = PerformanceScores(base_score, base_score, base_score)
-            return
+            return base_score, base_score, base_score
 
         off_index, def_index = self.production_indexes()
         if scales:
@@ -1018,12 +1024,12 @@ class Giocatore:
         def_pvs = max(raw_def_pvs, float(base_def_rating) - 4.0)
         
         # --- 3. Final Score Assignment ---
-        self.performance_scores.offensive = max(40, min(99, round(off_pvs, 1)))
-        self.performance_scores.defensive = max(40, min(99, round(def_pvs, 1)))
-        
+        off_final = max(40, min(99, round(off_pvs, 1)))
+        def_final = max(40, min(99, round(def_pvs, 1)))
+
         # Total PVS: OVR sets the base (20%), Production makes the difference (55% OFF, 25% DEF)
-        total_pvs = (self.ovr * 0.20) + (self.performance_scores.offensive * 0.55) + (self.performance_scores.defensive * 0.25)
-        self.performance_scores.total = max(40, min(99, round(total_pvs, 1)))
+        total_pvs = (self.ovr * 0.20) + (off_final * 0.55) + (def_final * 0.25)
+        return off_final, def_final, max(40, min(99, round(total_pvs, 1)))
 
     def change_role(self, new_role: str) -> None:
         """The user moves the player to another role (Rotations > Roles): he plays it in games, and his OVR becomes
@@ -1612,16 +1618,9 @@ class Giocatore:
         # does not magically grow toward his potential. Real minutes and impact are needed.
         minuti_per_partita = (minuti / gp) if gp > 0 else 0.0
 
-        if gp >= 50 and minuti_per_partita >= 24.0:
-            pt_factor = 1.00  # Starter or key 6th man: 100% potential development
-        elif gp >= 40 and minuti_per_partita >= 18.0:
-            pt_factor = 0.70  # Stable rotation (18-23 min)
-        elif gp >= 30 and minuti_per_partita >= 12.0:
-            pt_factor = 0.40  # Limited-rotation bench player (12-17 min)
-        elif gp >= 20 and minuti_per_partita >= 6.0:
-            pt_factor = 0.15  # Third wheel / marginal minutes (6-11 min)
-        else:
-            pt_factor = 0.05  # Garbage time (< 6 min) or fewer than 20 games: growth almost entirely zeroed
+        # 24+ MPG & 50 GP = 100%, 18+ & 40 = 70%, 12+ & 30 = 40%, 6+ & 20 = 15%, else 5% (CONFIG.PROGRESSION
+        # PLAYING_TIME_BANDS; core/growth.py, also shown in Development during the season)
+        pt_factor = playing_time_factor(minuti_per_partita, gp)
 
         # 2. Computation of the base change (Age + Potential modulated by pt_factor and performance)
         cambio_valutazione = 0
@@ -1639,23 +1638,14 @@ class Giocatore:
         if self.eta <= 25:
             # PHASE 1: Rapid Youth Development (<= 24 years old in season, now raised to 25)
             if gap > 0:
-                if self.eta <= 21 and self.potenziale >= 85:
-                    dev_multiplier = 0.85 if performance_delta <= -4.0 else 1.00
-                else:
-                    if performance_delta <= -6.0:
-                        dev_multiplier = 0.25
-                    elif performance_delta <= -3.0:
-                        dev_multiplier = 0.60
-                    else:
-                        dev_multiplier = 1.00
-                    
+                dev_multiplier = performance_multiplier(self.eta, self.potenziale, performance_delta)
                 guadagno_base = gap * cfg.DEV_FACTOR_POTENTIAL_GAP * pt_factor * dev_multiplier
                 # Half-up: Python's round(0.5) is 0 and froze 23-year-olds two points from their ceiling
                 cambio_valutazione = min(cfg.DEV_POINT_MAX_GAIN_PER_YEAR, math.floor(guadagno_base + 0.5))
 
             # Potential erosion for chronic bench players who never play
-            if 22 <= self.eta <= 25 and gap > 0:
-                if gp < 25 or minuti_per_partita < 10.0:
+            if gap > 0:
+                if potential_at_risk(self.eta, gp, minuti_per_partita):
                     self.potenziale = max(self.valutazione, self.potenziale - random.randint(1, 2))
 
         elif 26 <= self.eta <= 29:
@@ -1663,7 +1653,7 @@ class Giocatore:
             # In the NBA many champions (Curry, Durant, Jokic, Kawhi, Butler, Nash) reach
             # their peak between 25 and 28, perfecting their shooting, reads and efficiency.
             if gap > 0:
-                dev_multiplier = 0.50 if performance_delta <= -4.0 else 1.00
+                dev_multiplier = performance_multiplier(self.eta, self.potenziale, performance_delta)
                 guadagno_base = gap * 0.22 * pt_factor * dev_multiplier
                 base_gain = math.floor(guadagno_base + 0.5)
                 if gap >= 4 and pt_factor >= 0.70 and base_gain < 1:
@@ -2040,6 +2030,9 @@ class Squadra:
     active_poe: str = "Balanced Approach"
     tactical_plan: TacticalPlan = field(default_factory=TacticalPlan)
     user_custom_lineup: Dict[str, str] = field(default_factory=dict)
+    # pos -> name of the five the minutes plan starts today (set before every game by imposta_rotazioni_stagione or,
+    # for the user team, check_and_adjust_user_rotations); scegli_quintetto_iniziale starts them. Not saved.
+    planned_lineup: Dict[str, str] = field(default_factory=dict)
     posizione_in_campo: Dict[str, Giocatore] = field(default_factory=dict, init=False)
     season_number: int = field(init=False, default=0)
     torneo: Optional[Tournament] = field(init=False, default=None) # Reference to the current tournament
@@ -2350,6 +2343,13 @@ class Squadra:
         bonus = ratio * CONFIG.PLAYMAKING.SOLO_CARRY_P1_BONUS
         return [25.0 + bonus] + [w - bonus / 4.0 for w in (23.0, 20.0, 17.0, 15.0)]
 
+    @staticmethod
+    def _hot_hand_bonus(p, tp) -> float:
+        """Feed the hot hand (Playbook offense style): focus priority for the points he has scored tonight."""
+        if getattr(tp, 'offensive_focus', None) != "FEED_HOT_HAND":
+            return 0.0
+        return p.game_stats.punti * CONFIG.COACHINGTACTICS.HOT_HAND_FOCUS_PER_POINT
+
     def _determina_focus_offensivo(self) -> Giocatore:
         """
         Determines the target player by penalizing those who already have a high shot volume
@@ -2385,26 +2385,21 @@ class Squadra:
                 valore_base = p.ovr * 0.6 + p.temp_abilita.shot_iq * 0.4 + (touch_val * 0.3)
             
             is_first_opt = bool(first_opt and (p.nome == first_opt or getattr(p, 'id', '') == first_opt))
-            # Application of 1st / 2nd / 3rd Option
+            # Application of 1st / 2nd / 3rd Option (CONFIG.COACHINGTACTICS.OPTION_FOCUS_BONUS)
+            ct = CONFIG.COACHINGTACTICS
             if is_first_opt:
-                valore_base += 24.0
+                valore_base += ct.OPTION_FOCUS_BONUS[0]
             elif second_opt and (p.nome == second_opt or getattr(p, 'id', '') == second_opt):
-                valore_base += 14.0
+                valore_base += ct.OPTION_FOCUS_BONUS[1]
             elif third_opt and (p.nome == third_opt or getattr(p, 'id', '') == third_opt):
-                valore_base += 8.0
-                
-            # Custom role/touch modifiers
+                valore_base += ct.OPTION_FOCUS_BONUS[2]
+
+            # Custom role/touch modifiers (TOUCH_FOCUS_BONUS)
             pmod = touch_mods.get(p.nome) or touch_mods.get(getattr(p, 'id', ''), "STANDARD")
-            if pmod == "GO_TO_GUY":
-                valore_base += 10.0 if is_first_opt else 18.0
-            elif pmod == "ROOKIE_FOCUS":
-                valore_base += 16.0
-            elif pmod == "SECONDARY":
-                valore_base += 10.0
-            elif pmod == "ROLE_PLAYER":
-                valore_base -= 18.0
-            elif pmod == "DEFENSE_ONLY":
-                valore_base -= 35.0
+            if pmod == "GO_TO_GUY" and is_first_opt:
+                valore_base += ct.GO_TO_FIRST_OPTION_FOCUS_BONUS
+            else:
+                valore_base += ct.TOUCH_FOCUS_BONUS.get(pmod, 0.0)
 
             # Natural penalty only for pure passers with low scoring volume (pure point guards)
             dish_tend = getattr(p.temp_tendenze, 'dish_to_open_man_tendency', 50)
@@ -2416,6 +2411,7 @@ class Squadra:
             # Defensive specialists (rim protectors, stoppers) do not get isolation calls
             if touch_val <= 42:
                 valore_base -= 28.0
+            valore_base += self._hot_hand_bonus(p, tp)
 
             tiri = p.game_stats.tiri_tentati_2 + p.game_stats.tiri_tentati_3
             if p.is_star() or is_first_opt:
@@ -2517,20 +2513,23 @@ class Squadra:
                         if freed_up_defender and freed_up_defender in disponibili:
                             return freed_up_defender
 
-        # 1. SHADOWING LOCKDOWN MATCHUP (Only if the user has not set manual assignments)
-        has_custom_matchups = bool(matchups)
-        if not has_custom_matchups:
+        # 1. SHADOWING LOCKDOWN on a scoring star nobody was assigned to. A manual matchup used to switch it off on
+        # every opponent; now it never takes a defender assigned to an opponent who is on the floor.
+        if attaccante.nome not in matchups:
+            on_floor_opp = {p.nome for p in att_sq.giocatori_in_campo()} if att_sq else set()
+            reserved = {d for opp, d in matchups.items() if opp in on_floor_opp}
+            liberi = [g for g in disponibili if g.nome not in reserved]
             att_tendenze = getattr(attaccante, 'temp_tendenze', attaccante.tendenze)
-            if att_tendenze.touch_tendency >= 80:
+            if liberi and att_tendenze.touch_tendency >= 80:
                 att_abilita = getattr(attaccante, 'temp_abilita', attaccante.abilita)
                 if att_abilita.close_shot_rating >= 82 or att_abilita.mid_range_shot_rating >= 82 or att_abilita.three_point_shot_rating >= 82:
                     if random.random() < 0.75:
                         if attaccante.ruolo in ['C', 'PF']:
-                            best_def = max(disponibili, key=lambda g: getattr(g, 'temp_abilita', g.abilita).interior_defense_rating)
+                            best_def = max(liberi, key=lambda g: getattr(g, 'temp_abilita', g.abilita).interior_defense_rating)
                             if getattr(best_def, 'temp_abilita', best_def.abilita).interior_defense_rating >= 82:
                                 return best_def
                         else:
-                            best_def = max(disponibili, key=lambda g: getattr(g, 'temp_abilita', g.abilita).perimeter_defense_rating)
+                            best_def = max(liberi, key=lambda g: getattr(g, 'temp_abilita', g.abilita).perimeter_defense_rating)
                             if getattr(best_def, 'temp_abilita', best_def.abilita).perimeter_defense_rating >= 82:
                                 return best_def
 
@@ -2564,7 +2563,8 @@ class Squadra:
         Respects the rule that players with minuti_target == 0 do not start,
         except for injuries or a short roster.
         """
-        custom_lineup = getattr(self, 'user_custom_lineup', None)
+        # The five the minutes plan starts (planned_lineup), else the user's saved lineup
+        custom_lineup = getattr(self, 'planned_lineup', None) or getattr(self, 'user_custom_lineup', None)
         if custom_lineup:
             custom_lineup = normalize_role_keys(custom_lineup)
         posizioni = ['PG', 'SG', 'SF', 'PF', 'C']
@@ -2610,63 +2610,17 @@ class Squadra:
                         quintetto_pos[pos] = found_player
                         usati_ids.add(id(found_player))
 
-        # 2. Ultra-fast optimizer for the positions not yet assigned
-        posizioni_da_riempire = [p for p in posizioni if p not in quintetto_pos]
-        if posizioni_da_riempire:
+        # 2. The shared picker (core/lineup.py) fills the open positions, players with minutes first
+        if len(quintetto_pos) < 5:
+            from .lineup import pick_starting_five
             rimasti_candidati = [c for c in candidati_disponibili if id(c) not in usati_ids]
-            if len(rimasti_candidati) < len(posizioni_da_riempire):
+            if len(rimasti_candidati) < 5 - len(quintetto_pos):
                 rimasti_candidati = [c for c in roster_sano if id(c) not in usati_ids]
-            
-            # Limit to at most 2 best candidates per position (2^N <= 32 combinations max, ultra-fast)
-            candidati_per_pos = {}
-            for pos in posizioni_da_riempire:
-                sorted_cands = sorted(
-                    rimasti_candidati,
-                    key=lambda g: (g.valutazioni_posizionali.get(pos, g.valutazione) - POSITION_COMPATIBILITY_PENALTY.get(g.ruolo, {}).get(pos, 0)),
-                    reverse=True
-                )[:2]
-                candidati_per_pos[pos] = sorted_cands
-            
-            best_assignment: Dict[str, Giocatore] = {}
-            best_score = -999999
-            
-            def fast_backtrack(idx: int, current_assignment: Dict[str, Giocatore], current_score: float, used_set: set):
-                nonlocal best_assignment, best_score
-                if idx == len(posizioni_da_riempire):
-                    if current_score > best_score:
-                        best_score = current_score
-                        best_assignment = current_assignment.copy()
-                    return
-                
-                pos = posizioni_da_riempire[idx]
-                candidates = candidati_per_pos.get(pos, [])
-                for cand in candidates:
-                    cand_id = id(cand)
-                    if cand_id not in used_set:
-                        val = cand.valutazioni_posizionali.get(pos, cand.valutazione) - POSITION_COMPATIBILITY_PENALTY.get(cand.ruolo, {}).get(pos, 0)
-                        current_assignment[pos] = cand
-                        used_set.add(cand_id)
-                        fast_backtrack(idx + 1, current_assignment, current_score + val, used_set)
-                        used_set.remove(cand_id)
-                        del current_assignment[pos]
-            
-            fast_backtrack(0, {}, 0.0, set(usati_ids))
-            
-            for pos, cand in best_assignment.items():
-                quintetto_pos[pos] = cand
-                usati_ids.add(id(cand))
-                
-            # Failsafe for positions still empty
-            for pos in posizioni:
-                if pos not in quintetto_pos:
-                    rimasti = [c for c in roster_sano if id(c) not in usati_ids]
-                    if rimasti:
-                        best_cand = max(
-                            rimasti,
-                            key=lambda g: g.valutazioni_posizionali.get(pos, g.valutazione) - POSITION_COMPATIBILITY_PENALTY.get(g.ruolo, {}).get(pos, 0)
-                        )
-                        quintetto_pos[pos] = best_cand
-                        usati_ids.add(id(best_cand))
+            quintetto_pos = pick_starting_five(rimasti_candidati, locked=quintetto_pos)
+            usati_ids = {id(g) for g in quintetto_pos.values()}
+            if len(quintetto_pos) < 5:   # a short list with minutes: anyone healthy
+                quintetto_pos = pick_starting_five([c for c in roster_sano if id(c) not in usati_ids],
+                                                   locked=quintetto_pos)
 
         self.quintetto = [quintetto_pos[p] for p in posizioni if p in quintetto_pos]
         self.posizione_in_campo = {pos: player for pos, player in quintetto_pos.items()}
@@ -2692,6 +2646,17 @@ class Squadra:
         if hasattr(self, 'torneo') and self.torneo:
             self.torneo.imposta_rotazioni_stagione_per_squadra(self, force_user=False)
         self.scegli_quintetto_iniziale()
+    def _is_user_team(self) -> bool:
+        return hasattr(self, 'torneo') and getattr(self.torneo, 'squadra_giocatore', None) == self
+
+    def _bench_pool(self, rotation_only: bool) -> List['Giocatore']:
+        """Bench players who can come in (healthy, not fouled out, not resting); with rotation_only, only those
+        with set minutes, falling back to everyone when none is left."""
+        pool = [p for p in self.panchina if not p.infortunato and not p.has_fouled_out and not p.is_resting_today]
+        if rotation_only:
+            return [p for p in pool if p.minuti_target > 0] or pool
+        return pool
+
     def _get_sostituto_ideale(self, giocatore_out: 'Giocatore', candidati: List['Giocatore']) -> Optional['Giocatore']:
         """Helper method to find the best available substitute, considering the active position on the court and the secondary roles."""
         if not candidati: return None
@@ -2729,12 +2694,22 @@ class Squadra:
         is_clutch_time = (self.partita.quarto_attuale >= 4 and self.partita.tempo_rimanente_secondi <= 180 and
                         abs(self.partita.punteggio[self.nome] - self.partita.punteggio[self.partita.squadra_avversaria(self).nome]) <= 8)
 
-        # If it is clutch time, make sure the best players are on the court
+        # If it is clutch time, make sure the closers are on the court: rotation players only, ranked by the user's
+        # set minutes for the user team and by OVR for a CPU team (it used to bring in any bench player 3+ OVR
+        # better, even one the user had given 0 minutes)
         if is_clutch_time:
-            candidati_clutch = sorted([p for p in self.panchina if not p.infortunato and not p.has_fouled_out and not p.is_resting_today], key=lambda x: x.ovr, reverse=True)
+            if self._is_user_team():
+                rank, margin = (lambda x: x.minuti_target), cfg.CLUTCH_SWAP_MINUTES_MARGIN
+            else:
+                rank, margin = (lambda x: x.ovr), cfg.CLUTCH_SWAP_OVR_MARGIN
+            # A team with no minutes plan at all (a bare test or exhibition game) keeps the old pool
+            ha_piano = any(p.minuti_target > 0 for p in self.roster)
+            candidati_clutch = sorted([p for p in self.panchina if not p.infortunato and not p.has_fouled_out
+                                       and not p.is_resting_today and (p.minuti_target > 0 or not ha_piano)],
+                                      key=rank, reverse=True)
             for p_in in candidati_clutch:
-                peggiore_in_campo = min(self.quintetto, key=lambda x: x.ovr)
-                if p_in.ovr > peggiore_in_campo.ovr + 3:
+                peggiore_in_campo = min(self.quintetto, key=rank)
+                if rank(p_in) > rank(peggiore_in_campo) + margin:
                     self._esegui_sostituzione(peggiore_in_campo, p_in)
 
         # --- STAGGER STARS IDENTIFICATION ---
@@ -2758,8 +2733,7 @@ class Squadra:
                             p_out.game_stats.falli_commessi >= foul_limit)
 
             if is_in_emergenza:
-                candidati = [p for p in self.panchina if not p.infortunato and not p.has_fouled_out and not p.is_resting_today]
-                sostituto = self._get_sostituto_ideale(p_out, candidati)
+                sostituto = self._get_sostituto_ideale(p_out, self._bench_pool(rotation_only=True))
                 if sostituto:
                     self._esegui_sostituzione(p_out, sostituto)
                     continue
@@ -2784,7 +2758,15 @@ class Squadra:
 
             # Superstars and heavy starters have a more permissive fatigue threshold (38 instead of 60) to last 36-39 min
             is_star_player = p_out.is_star() or p_out.ovr >= 85 or p_out.minuti_target >= 33
-            low_energy_limit = 38 if is_star_player else cfg.SUBSTITUTION_LOW_ENERGY_LIMIT
+            # A player clearly under his set minutes stays on like a star does: he used to sit at energy 60 and,
+            # worn by the season, played well under the minutes he was given
+            sotto_minutaggio = minuti_giocati < target_a_questo_punto - cfg.MINUTES_TARGET_TOLERANCE
+            if is_star_player:
+                low_energy_limit = 38
+            elif sotto_minutaggio:
+                low_energy_limit = cfg.SUBSTITUTION_UNDER_TARGET_ENERGY_LIMIT
+            else:
+                low_energy_limit = cfg.SUBSTITUTION_LOW_ENERGY_LIMIT
             is_stanco = p_out.energia < low_energy_limit
             tolleranza_individuale = cfg.MINUTES_TARGET_TOLERANCE + (hash(p_out.nome) % 3)
             if is_star_player: tolleranza_individuale += 2
@@ -2796,7 +2778,9 @@ class Squadra:
                 ha_giocato_troppo = True
 
             if (is_stanco or ha_giocato_troppo) and sostituzioni_rotazione_fatte < MAX_SOSTITUZIONI_ROTATIVE:
-                candidati_panchina = [p for p in self.panchina if not p.infortunato and not p.has_fouled_out and not p.is_resting_today]
+                # Rotation players only, unless none is left (0-minute players used to come in whenever nobody was
+                # behind his target)
+                candidati_panchina = self._bench_pool(rotation_only=True)
                 
                 # If stagger stars is active and a superstar comes out, prefer to bring back the other star if he has enough energy
                 if stagger_active and p_out in top_stars:
@@ -2899,8 +2883,8 @@ class Squadra:
         self.giocatori_espulsi.append(giocatore_da_rimuovere)
         self._in_campo_cache = None
         
-        candidati_sostituti = [p for p in self.panchina if not p.has_fouled_out and not p.infortunato and not p.is_resting_today]
-        
+        candidati_sostituti = self._bench_pool(rotation_only=True)
+
         if candidati_sostituti:
             # Choose the ideal substitute specific to the vacant position
             sostituto = self._get_sostituto_ideale(giocatore_da_rimuovere, candidati_sostituti)

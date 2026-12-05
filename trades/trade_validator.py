@@ -29,12 +29,13 @@ class TradeValidator:
         if not r1_picks_being_traded:
             return True, "No R1 picks traded"
 
-        # The rule only applies to FUTURE drafts: while a draft is being run, year 1 is that draft.
+        # The rule only applies to FUTURE drafts: while a draft is being run, year 1 is that draft, and after it
+        # (until the new season) year 1 is the draft just held.
         is_current_draft_period = (
             runtime_state.get_league_state() in _CURRENT_DRAFT_PHASES
             or runtime_state.get_active_draft() is not None
         )
-        start_year = 2 if is_current_draft_period else 1
+        start_year = 2 if is_current_draft_period else runtime_state.first_open_pick_year()
 
         r1_owned_by_year = {}
         for year in range(start_year, 6):
@@ -115,7 +116,13 @@ class TradeValidator:
 
     @staticmethod
     def _check_pick_not_drafted(pick_keys: List[str]) -> Optional[str]:
-        """Returns a rejection reason if a traded current-year pick was already used in the running draft."""
+        """Returns a rejection reason if a traded current-year pick was already used in the running draft, or in the
+        draft just held (after it, until the new season, every year-1 pick is spent)."""
+        if runtime_state.first_open_pick_year() > 1:
+            spent = next((pk for pk in pick_keys if pk.startswith("1:")), None)
+            if spent:
+                return f"Pick {spent.split(':', 1)[1]} has already been used in the Draft and can no longer be traded."
+            return None
         active_draft = runtime_state.get_active_draft()
         if not active_draft or getattr(active_draft, 'pick_corrente', 0) <= 0:
             return None

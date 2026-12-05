@@ -8,7 +8,7 @@ import { FINDER_STATS, statColumns } from './columns';
 import type { CareerHit, Condition, DirectoryPayload, FinderPayload, FinderQuery, Preset, SeasonRow } from './types';
 
 const AWARDS = ['MVP', 'Finals MVP', 'DPOY', 'ROY', '6th Man', 'MIP', 'All-NBA 1st', 'All-NBA 2nd', 'All-NBA 3rd',
-  'All-Star', 'All-Defensive', 'All-Rookie'];
+  'All-Star', 'All-Defensive', 'All-Defensive 2nd', 'All-Rookie'];
 const STATUSES = ['All', 'Active', 'Free agent', 'Retired', 'Out of league'];
 const MAX_CONDITIONS = 4;
 const EMPTY: FinderQuery = { mode: 'seasons', kind: 'rs', rank_by: 'pts_pg', desc: true, conditions: [] };

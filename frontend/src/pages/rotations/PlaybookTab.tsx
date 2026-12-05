@@ -13,13 +13,36 @@ export interface TacticalPlan {
   offensive_second_option?: string | null;
   offensive_third_option?: string | null;
   player_touch_modifiers?: Record<string, string>;
+  ball_handler?: string | null;
+  ball_handler_2?: string | null;
 }
+
+/** The engine's real numbers (CONFIG.COACHINGTACTICS via /api/team-manager/info). */
+export interface TacticsNumbers {
+  option_focus_bonus: number[];
+  touch_orchestrator_mult: Record<string, number>;
+  touch_focus_bonus: Record<string, number>;
+  first_option_orchestrator_mult: number;
+  ball_handler_mult: number;
+  ball_handler_2_mult: number;
+}
+
+// Same values as CONFIG.COACHINGTACTICS, used until the server answers
+const DEFAULT_NUMBERS: TacticsNumbers = {
+  option_focus_bonus: [24, 14, 8],
+  touch_orchestrator_mult: { GO_TO_GUY: 1.5, ROOKIE_FOCUS: 1.35, SECONDARY: 1.15, ROLE_PLAYER: 0.7, DEFENSE_ONLY: 0.4 },
+  touch_focus_bonus: { GO_TO_GUY: 18, ROOKIE_FOCUS: 16, SECONDARY: 10, ROLE_PLAYER: -18, DEFENSE_ONLY: -35 },
+  first_option_orchestrator_mult: 1.3,
+  ball_handler_mult: 3,
+  ball_handler_2_mult: 1.8,
+};
 
 interface PlaybookTabProps {
   roster: BoardPlayer[];
   customLineup: Record<string, string>;
   minutes: Record<string, number>;
   plan: TacticalPlan;
+  numbers?: TacticsNumbers | null;
   onPlanChange: (plan: TacticalPlan) => void;
 }
 
@@ -31,11 +54,21 @@ const PAGES: { id: Page; label: string }[] = [
 ];
 
 type OptionKey = 'offensive_first_option' | 'offensive_second_option' | 'offensive_third_option';
-const OPTIONS: { key: OptionKey; label: string; bonus: number }[] = [
-  { key: 'offensive_first_option', label: '1st option', bonus: 32 },
-  { key: 'offensive_second_option', label: '2nd option', bonus: 18 },
-  { key: 'offensive_third_option', label: '3rd option', bonus: 10 },
+type HandlerKey = 'ball_handler' | 'ball_handler_2';
+type PickKey = OptionKey | HandlerKey;
+const OPTIONS: { key: OptionKey; label: string }[] = [
+  { key: 'offensive_first_option', label: '1st option' },
+  { key: 'offensive_second_option', label: '2nd option' },
+  { key: 'offensive_third_option', label: '3rd option' },
 ];
+const HANDLERS: { key: HandlerKey; label: string }[] = [
+  { key: 'ball_handler', label: 'Ball handler' },
+  { key: 'ball_handler_2', label: '2nd handler' },
+];
+const PICK_LABEL: Record<PickKey, string> = {
+  offensive_first_option: '1st option', offensive_second_option: '2nd option', offensive_third_option: '3rd option',
+  ball_handler: 'ball handler', ball_handler_2: '2nd ball handler',
+};
 
 interface Choice { id: string; label: string; short: string; note: string; art: React.ReactNode }
 
@@ -49,12 +82,13 @@ const STYLES: Choice[] = [
   { id: 'POUND_PAINT', label: 'Pound the paint', short: 'Paint', note: 'Drives and post-ups, fewer threes', art: <><rect x={45} y={0} width={30} height={28} fill="#ff6a1a" fillOpacity={0.35} /><path d="M60 42 L60 14" stroke={O} strokeWidth={2} /><path d="M56 18 L60 12 L64 18" stroke={O} strokeWidth={2} fill="none" /></> },
   { id: 'HUNT_THREES', label: 'Hunt threes', short: 'Threes', note: 'Perimeter volume', art: <><path d="M10 0 Q60 70 110 0" stroke={O} strokeWidth={2} fill="none" />{dots([[18, 16], [102, 16]], O)}</> },
   { id: 'PACE_AND_SPACE_5OUT', label: '5-out motion', short: '5-out', note: 'Everyone spaced, more threes', art: <><path d="M10 0 Q60 70 110 0" stroke="#c9a27a" strokeWidth={1.5} fill="none" opacity={0.6} />{dots([[12, 8], [35, 30], [60, 40], [85, 30], [108, 8]], O)}</> },
+  { id: 'FEED_HOT_HAND', label: 'Feed the hot hand', short: 'Hot hand', note: 'Plays go to whoever is scoring tonight', art: <><circle cx={60} cy={22} r={9} fill="#ff6a1a" fillOpacity={0.35} />{dots([[60, 22]], O)}<path d="M20 34 L50 25 M100 34 L70 25" stroke={O} strokeWidth={1.5} /></> },
 ];
 
-const PACES: { id: string; label: string; short: string }[] = [
-  { id: '7_SECONDS_OR_LESS', label: '7 seconds', short: 'fast' },
-  { id: 'BALANCED', label: 'Standard', short: 'standard pace' },
-  { id: 'GRIT_AND_GRIND', label: 'Grit & grind', short: 'slow' },
+const PACES: { id: string; label: string; short: string; note: string }[] = [
+  { id: '7_SECONDS_OR_LESS', label: '7 seconds', short: 'fast', note: 'Quicker transition and ball movement: about 4 more possessions a game' },
+  { id: 'BALANCED', label: 'Standard', short: 'standard pace', note: "The pace of your coach's style" },
+  { id: 'GRIT_AND_GRIND', label: 'Grit & grind', short: 'slow', note: 'Walk it up: about 4 fewer possessions a game' },
 ];
 
 const COVERAGES: Choice[] = [
@@ -66,20 +100,31 @@ const COVERAGES: Choice[] = [
 
 const SCHEMES: Choice[] = [
   { id: 'MAN_TO_MAN', label: 'Man', short: 'Man', note: 'One defender each', art: dots([[20, 28], [42, 16], [60, 34], [78, 16], [100, 28]], D) },
-  { id: 'ZONE_2_3', label: '2-3 zone', short: '2-3 zone', note: 'Own the paint, give up threes', art: <><rect x={42} y={0} width={36} height={30} fill="#ff6a1a" fillOpacity={0.25} />{dots([[46, 10], [74, 10], [34, 34], [60, 38], [86, 34]], D)}</> },
+  { id: 'ZONE_2_3', label: '2-3 zone', short: '2-3 zone', note: 'Own the paint, more help, give up threes', art: <><rect x={42} y={0} width={36} height={30} fill="#ff6a1a" fillOpacity={0.25} />{dots([[46, 10], [74, 10], [34, 34], [60, 38], [86, 34]], D)}</> },
   { id: 'ZONE_3_2', label: '3-2 zone', short: '3-2 zone', note: 'Run shooters off the line', art: dots([[30, 12], [60, 8], [90, 12], [45, 36], [75, 36]], D) },
-  { id: 'FULL_PRESS', label: 'Full press', short: 'Press', note: 'Pressure the perimeter', art: dots([[22, 8], [38, 8], [70, 22], [96, 34], [52, 40]], D) },
+  { id: 'FULL_PRESS', label: 'Full press', short: 'Press', note: 'More steals, tires your players', art: dots([[22, 8], [38, 8], [70, 22], [96, 34], [52, 40]], D) },
   { id: 'BOX_AND_ONE', label: 'Box-and-one', short: 'Box-and-one', note: 'Double their stars', art: <>{dots([[38, 12], [82, 12], [38, 36], [82, 36]], D)}{dots([[58, 24]], O)}{dots([[66, 24]], D)}</> },
 ];
 
-const TOUCHES: { id: string; label: string; effect: string }[] = [
-  { id: 'GO_TO_GUY', label: 'Go-to', effect: '+50% touches, takes the big shots' },
-  { id: 'SECONDARY', label: '2nd', effect: '+15% touches' },
-  { id: 'ROOKIE_FOCUS', label: 'Rookie', effect: '+35% touches, more shots for a young player' },
-  { id: 'STANDARD', label: 'Std', effect: 'Usage from his ratings and tendencies' },
-  { id: 'ROLE_PLAYER', label: 'Role', effect: '-30% touches, open catch-and-shoot looks' },
-  { id: 'DEFENSE_ONLY', label: 'D only', effect: '-60% touches, screens and boards' },
+const TOUCHES: { id: string; label: string }[] = [
+  { id: 'GO_TO_GUY', label: 'Go-to' },
+  { id: 'SECONDARY', label: '2nd' },
+  { id: 'ROOKIE_FOCUS', label: 'Rookie' },
+  { id: 'STANDARD', label: 'Std' },
+  { id: 'ROLE_PLAYER', label: 'Role' },
+  { id: 'DEFENSE_ONLY', label: 'D only' },
 ];
+
+const signedPct = (mult: number) => `${mult >= 1 ? '+' : '−'}${Math.round(Math.abs(mult - 1) * 100)}%`;
+const signedPts = (v: number) => `${v >= 0 ? '+' : '−'}${Math.abs(v)}`;
+
+/** What a touch role does, in the engine's numbers. With a ball handler set it only moves who plays are run for. */
+const touchEffect = (id: string, n: TacticsNumbers, hasHandler: boolean): string => {
+  if (id === 'STANDARD') return 'Usage from his ratings and tendencies';
+  const focus = `${signedPts(n.touch_focus_bonus[id] ?? 0)} play priority`;
+  if (hasHandler) return `${focus} (ball handlers start the plays)`;
+  return `${signedPct(n.touch_orchestrator_mult[id] ?? 1)} chance to start plays · ${focus}`;
+};
 
 const lastName = (name: string): string => name.split(' ').slice(-1)[0];
 const pick = <T extends { id: string }>(list: T[], id: string): T | undefined => list.find((c) => c.id === id);
@@ -103,9 +148,11 @@ const Tiles: React.FC<{ choices: Choice[]; value: string; onPick: (id: string) =
   </div>
 );
 
-export const PlaybookTab: React.FC<PlaybookTabProps> = ({ roster, customLineup, minutes, plan, onPlanChange }) => {
+export const PlaybookTab: React.FC<PlaybookTabProps> = ({ roster, customLineup, minutes, plan, numbers, onPlanChange }) => {
   const [page, setPage] = useState<Page>('offense');
-  const [editingOption, setEditingOption] = useState<OptionKey | null>(null);
+  const [editingOption, setEditingOption] = useState<PickKey | null>(null);
+  const n = numbers || DEFAULT_NUMBERS;
+  const hasHandler = !!(plan.ball_handler || plan.ball_handler_2);
 
   const set = (patch: Partial<TacticalPlan>) => onPlanChange({ ...plan, ...patch });
 
@@ -122,10 +169,11 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({ roster, customLineup, 
 
   const mods = plan.player_touch_modifiers || {};
   // ---------- Offense ----------
-  const setOption = (key: OptionKey, name: string | null) => {
+  const setOption = (key: PickKey, name: string | null) => {
     const patch: Partial<TacticalPlan> = { [key]: name };
-    // Picking someone who already holds another option swaps the two.
-    const holder = OPTIONS.find((o) => o.key !== key && name && plan[o.key] === name);
+    // Picking someone who already holds another slot of the same group swaps the two.
+    const group: { key: PickKey }[] = HANDLERS.some((h) => h.key === key) ? HANDLERS : OPTIONS;
+    const holder = group.find((o) => o.key !== key && name && plan[o.key] === name);
     if (holder) patch[holder.key] = plan[key] || null;
     set(patch);
     setEditingOption(null);
@@ -135,6 +183,7 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({ roster, customLineup, 
   const offenseSummary = [
     pick(STYLES, plan.offensive_focus)?.short ?? 'Balanced',
     pick(PACES, plan.pace_preference)?.short ?? 'standard pace',
+    plan.ball_handler ? `${lastName(plan.ball_handler)} runs it` : null,
     plan.offensive_first_option ? `${lastName(plan.offensive_first_option)} 1st` : null,
   ].filter(Boolean).join(' · ');
   const defenseSummary = `${pick(SCHEMES, plan.defensive_scheme)?.short ?? 'Man'} · ${pick(COVERAGES, plan.pnr_coverage)?.short ?? 'drop'}`;
@@ -159,6 +208,24 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({ roster, customLineup, 
   };
 
   const playerLabel = (p: BoardPlayer) => `${normalizeRole(p.ruolo)} · ${p.nome}${p.is_star ? ' ★' : ''}`;
+
+  const renderPicker = (key: PickKey) => (
+    <div className="pb-picker" role="group" aria-label={`Choose the ${PICK_LABEL[key]}`}>
+      <button type="button" className={`pb-chip${!plan[key] ? ' is-on' : ''}`} onClick={() => setOption(key, null)}>Auto · nobody</button>
+      {ordered.all.map((p) => (
+        <button
+          type="button"
+          key={p.nome}
+          className={`pb-chip${plan[key] === p.nome ? ' is-on' : ''}`}
+          onClick={() => setOption(key, p.nome)}
+          disabled={p.infortunato}
+          title={p.infortunato ? 'Injured' : undefined}
+        >
+          {playerLabel(p)} <em>{p.ovr}</em>
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <div className="pb-binder">
@@ -186,7 +253,33 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({ roster, customLineup, 
 
         {page === 'offense' && (
           <>
-            <div className="pb-sec"><span>Scoring order</span><span>Who gets the first look</span></div>
+            <div className="pb-sec"><span>Ball handlers</span><span>Who brings it up and calls the play</span></div>
+            <div className="pb-body">
+              <div className="pb-pods">
+                {HANDLERS.map((h, i) => {
+                  const name = plan[h.key];
+                  return (
+                    <button
+                      type="button"
+                      key={h.key}
+                      className={`pb-pod${editingOption === h.key ? ' is-on' : ''}${name ? '' : ' is-auto'}`}
+                      aria-expanded={editingOption === h.key}
+                      onClick={() => setEditingOption(editingOption === h.key ? null : h.key)}
+                    >
+                      <span className="pb-pod-no">{i + 1}</span>
+                      <b>{name || 'Auto'}</b>
+                      <small>{h.label} · starts plays x{i === 0 ? n.ball_handler_mult : n.ball_handler_2_mult}</small>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="pb-hint">{hasHandler
+                ? 'Your handlers start most plays; the scoring order and touches decide who the plays are run for.'
+                : 'Auto: whoever has the skills starts the plays, and go-to players and the 1st option start more of them.'}</p>
+              {editingOption && HANDLERS.some((h) => h.key === editingOption) && renderPicker(editingOption)}
+            </div>
+
+            <div className="pb-sec"><span>Scoring order</span><span>Who the plays are run for</span></div>
             <div className="pb-body">
               <div className="pb-pods">
                 {OPTIONS.map((o, i) => {
@@ -201,44 +294,29 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({ roster, customLineup, 
                     >
                       <span className="pb-pod-no">{i + 1}</span>
                       <b>{name || 'Auto'}</b>
-                      <small>{o.label} · +{o.bonus} shot priority</small>
+                      <small>{o.label} · +{n.option_focus_bonus[i]} play priority</small>
                     </button>
                   );
                 })}
               </div>
-              {editingOption && (
-                <div className="pb-picker" role="group" aria-label={`Choose the ${OPTIONS.find((o) => o.key === editingOption)!.label}`}>
-                  <button type="button" className={`pb-chip${!plan[editingOption] ? ' is-on' : ''}`} onClick={() => setOption(editingOption, null)}>Auto · nobody</button>
-                  {ordered.all.map((p) => (
-                    <button
-                      type="button"
-                      key={p.nome}
-                      className={`pb-chip${plan[editingOption] === p.nome ? ' is-on' : ''}`}
-                      onClick={() => setOption(editingOption, p.nome)}
-                      disabled={p.infortunato}
-                      title={p.infortunato ? 'Injured' : undefined}
-                    >
-                      {playerLabel(p)} <em>{p.ovr}</em>
-                    </button>
-                  ))}
-                </div>
-              )}
+              {editingOption && OPTIONS.some((o) => o.key === editingOption) && renderPicker(editingOption)}
             </div>
 
             <div className="pb-sec"><span>Style</span></div>
             <div className="pb-body">
-              <Tiles label="Offense style" choices={STYLES} value={plan.offensive_focus} onPick={(id) => set({ offensive_focus: id })} cols={4} />
+              <Tiles label="Offense style" choices={STYLES} value={plan.offensive_focus} onPick={(id) => set({ offensive_focus: id })} cols={5} />
             </div>
 
             <div className="pb-sec"><span>Pace</span></div>
             <div className="pb-body">
               <div className="pb-seg3" role="radiogroup" aria-label="Pace">
                 {PACES.map((p) => (
-                  <button type="button" key={p.id} role="radio" aria-checked={plan.pace_preference === p.id} className={plan.pace_preference === p.id ? 'is-on' : ''} onClick={() => set({ pace_preference: p.id })}>
+                  <button type="button" key={p.id} role="radio" aria-checked={plan.pace_preference === p.id} className={plan.pace_preference === p.id ? 'is-on' : ''} title={p.note} onClick={() => set({ pace_preference: p.id })}>
                     {p.label}
                   </button>
                 ))}
               </div>
+              <p className="pb-hint">{pick(PACES, plan.pace_preference)?.note}</p>
               <label className="pb-toggle">
                 <span><b>Stagger stars</b> · keep at least one star on the floor in the 2nd and 3rd quarters</span>
                 <input type="checkbox" checked={plan.stagger_stars} onChange={(e) => set({ stagger_stars: e.target.checked })} />
@@ -274,7 +352,7 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({ roster, customLineup, 
                       <span className="mi-pos">{i < ordered.five.length ? ordered.five[i].pos : normalizeRole(p.ruolo)}</span>
                       <div className="mi-who">
                         <b>{p.nome}{p.is_star && <span className="lu-star"> ★</span>}</b>
-                        <small>{p.eta <= 22 ? 'Young · ' : ''}{minutes[p.nome] || 0} min · {pick(TOUCHES, current)?.effect}</small>
+                        <small>{p.eta <= 22 ? 'Young · ' : ''}{minutes[p.nome] || 0} min · {touchEffect(current, n, hasHandler)}</small>
                       </div>
                       <div className="pb-seg" role="radiogroup" aria-label={`Touches for ${p.nome}`}>
                         {TOUCHES.map((t) => (
@@ -284,7 +362,7 @@ export const PlaybookTab: React.FC<PlaybookTabProps> = ({ roster, customLineup, 
                             role="radio"
                             aria-checked={current === t.id}
                             className={current === t.id ? 'is-on' : ''}
-                            title={t.effect}
+                            title={touchEffect(t.id, n, hasHandler)}
                             onClick={() => {
                               const next = { ...mods };
                               if (t.id === 'STANDARD') delete next[p.nome];

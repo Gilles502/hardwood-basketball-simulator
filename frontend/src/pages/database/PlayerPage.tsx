@@ -2,7 +2,7 @@
 // Payload from /api/database/player/<slug>. A stat the season didn't save shows "—"; estimated totals carry a *.
 import React, { useState } from 'react';
 import { useLeagueStore } from '../../store/leagueStore';
-import { fmt, useAnalyticsData } from '../analytics/useAnalyticsData';
+import { fmt, fmtSigned, useAnalyticsData } from '../analytics/useAnalyticsData';
 import { FULL_ONLY, STAT_DEFS, STAT_VIEWS, formatStat, money, type StatView } from './columns';
 import { ProgressionChart } from './ProgressionChart';
 import type { CareerLine, Kind, Line, PlayerPayload, Rank } from './types';
@@ -16,7 +16,7 @@ const SECTIONS: { id: Section; label: string }[] = [
 
 // Header chips, in this order (counts from career.awards).
 const AWARD_ORDER = ['MVP', 'Finals MVP', 'DPOY', 'ROY', '6th Man', 'MIP', 'All-NBA 1st', 'All-NBA 2nd', 'All-NBA 3rd',
-  'All-Star', 'All-Defensive', 'All-Rookie', 'All-Star MVP'];
+  'All-Star', 'All-Defensive', 'All-Defensive 2nd', 'All-Rookie', 'All-Star MVP'];
 
 const RANK_LABELS: Record<string, string> = {
   gp: 'games', pts_tot: 'points', reb_tot: 'rebounds', ast_tot: 'assists', stl_tot: 'steals', blk_tot: 'blocks',
@@ -111,7 +111,7 @@ const Overview: React.FC<{ p: PlayerPayload; live: boolean; onScout: () => void 
           {cur ? (
             <>
               <div className="db-box-big">{triple(cur)}</div>
-              <div>{cur.gp} GP{cur.s.mpg !== null ? ` · ${fmt(cur.s.mpg)} MPG` : ''}{cur.s.ts_pct !== null ? ` · ${fmt(cur.s.ts_pct)} TS%` : ''}{cur.s.per !== null ? ` · PER ${fmt(cur.s.per)}` : ''}</div>
+              <div>{cur.gp} GP{cur.s.mpg !== null ? ` · ${fmt(cur.s.mpg)} MPG` : ''}{cur.s.ts_pct !== null ? ` · ${fmt(cur.s.ts_pct)} TS%` : ''}{cur.s.per !== null ? ` · PER ${fmt(cur.s.per)}` : ''}{cur.s.bpm != null ? ` · BPM ${fmtSigned(cur.s.bpm)}` : ''}</div>
             </>
           ) : <div className="an-muted">{p.status === 'Retired' ? `Retired after ${p.retired_year ?? 'his last season'}` : live ? 'No games yet this season' : 'Not in the league this season'}</div>}
           {live && <button type="button" className="db-link-btn" onClick={onScout}>Scouting report →</button>}
@@ -226,7 +226,14 @@ const SeasonTable: React.FC<{ lines: Line[]; view: StatView; career: CareerLine 
         {career && (
           <tr className="db-career">
             <td className="is-left">Career</td>
-            <td className="is-left">{career.seasons} season{career.seasons === 1 ? '' : 's'}</td>
+            <td className="is-left">
+              {career.seasons} season{career.seasons === 1 ? '' : 's'}
+              {career.impact_since != null && (
+                <div className="db-teams" title="BPM, VORP and Win Shares count only the seasons played since this update">
+                  Impact since {lines.find((l) => l.season === career.impact_since)?.year ?? `season ${career.impact_since}`}
+                </div>
+              )}
+            </td>
             <td></td><td></td>
             {defs.map((d) => <td key={d.key}>{cell(career.s, d.key, career.est)}</td>)}
             {showAwards && <td></td>}

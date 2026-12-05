@@ -26,6 +26,8 @@ export interface CareerLine {
   full: boolean;
   est: boolean;
   s: Stats;
+  /** First season with impact numbers (BPM, VORP, WS) when earlier seasons have none; null otherwise. */
+  impact_since?: number | null;
 }
 
 interface Identity {

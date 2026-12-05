@@ -1,13 +1,16 @@
 """League Analytics views (core/analytics_view.py): pure functions over saved box scores, no Flask."""
+import math
 import os
 import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.analytics_view import (ARCHIVE_KEYS, archive_for_rosters, archive_lines, archive_season_lines, fit_exponent,
+from core.analytics_view import (ARCHIVE_KEYS, IMPACT_KEYS, archive_for_rosters, archive_lines, archive_season_lines, fit_exponent,
                                  league_view, player_stats, players_view, playoff_box_scores,
-                                 season_label, splits_view, teams_view)
+                                 season_label, splits_view, team_games, teams_view, impact_estimates, team_season_archive)
+
+from core.config import CONFIG
 
 STATS = ('pts', 'reb', 'ast', 'stl', 'blk', 'to', 'pf', 'fgm', 'fga', 'tpm', 'tpa', 'ftm', 'fta', 'plus_minus')
 
@@ -165,6 +168,92 @@ class PerTests(unittest.TestCase):
         self.assertGreater(rows['B1'], rows['B3'])
 
 
+class ImpactTests(unittest.TestCase):
+    """BPM / VORP / Win Shares wired into the views (formulas in tests/test_impact_metrics.py)."""
+
+    def _league(self, old=False):
+        def ln(name, **st):
+            out = line(name, min=40, **st)
+            if not old:
+                out['oreb'] = st.get('reb', 0) // 4
+                out['dreb'] = st.get('reb', 0) - out['oreb']
+            return out
+        a = [ln('A1', pts=28, fgm=11, fga=20, tpm=2, tpa=5, ftm=4, fta=5, reb=6, ast=8, stl=2, to=3, pf=2),
+             ln('A2', pts=12, fgm=5, fga=12, ftm=2, fta=3, reb=11, ast=2, stl=1, blk=2, to=2, pf=4),
+             ln('A3', pts=8, fgm=3, fga=10, tpm=2, tpa=6, reb=3, ast=3, to=1, pf=3)]
+        b = [ln('B1', pts=20, fgm=8, fga=18, tpm=1, tpa=4, ftm=3, fta=4, reb=5, ast=5, stl=1, to=4, pf=2),
+             ln('B2', pts=16, fgm=7, fga=13, ftm=2, fta=2, reb=9, ast=1, blk=1, to=2, pf=3),
+             ln('B3', pts=6, fgm=2, fga=9, tpm=1, tpa=4, ftm=1, fta=2, reb=4, ast=4, stl=2, to=2, pf=1)]
+        return scores(game('g1', 1, '2027-10-23', 'A', 'B', a, b), game('g2', 2, '2027-10-24', 'B', 'A', b, a))
+
+    def test_impact_in_players_view(self):
+        rows = players_view(self._league(), set(), None)['players']
+        mins = sum(r['s']['min'] for r in rows)
+        for r in rows:
+            for k in ('bpm', 'vorp', 'ws'):
+                self.assertTrue(math.isfinite(r['s'][k]), (r['name'], k))
+        self.assertAlmostEqual(sum(r['s']['bpm'] * r['s']['min'] for r in rows) / mins, 0.0, delta=0.5)
+
+    def test_traded_player_two_stints(self):
+        mover = dict(pts=12, fga=10, fgm=5, reb=4, ast=3)
+        bs = scores(
+            game('g1', 1, '2027-10-23', 'A', 'C', [line('Mover', **mover)] + bench('A', pts=8, fga=7, fgm=3), [line('c', pts=10, fga=9, fgm=4)] + bench('C', pts=8, fga=7, fgm=3)),
+            game('g2', 5, '2027-10-27', 'B', 'C', [line('Mover', **mover)] + bench('B', pts=9, fga=7, fgm=4), [line('c', pts=10, fga=9, fgm=4)] + bench('C', pts=8, fga=7, fgm=3)))
+        per_name, per_stint = impact_estimates(team_games(bs))
+        self.assertIn(('A', 'Mover'), per_stint)
+        self.assertIn(('B', 'Mover'), per_stint)
+        self.assertAlmostEqual(per_name['Mover']['vorp'],
+                               per_stint[('A', 'Mover')]['vorp'] + per_stint[('B', 'Mover')]['vorp'], delta=1e-9)
+
+    def test_archive_lines_have_impact(self):
+        for ln in archive_lines(self._league()).values():
+            for k in IMPACT_KEYS:
+                self.assertIn(k, ln)
+                self.assertIsNotNone(ln[k])
+
+    def test_impact_old_box_scores_estimate_orb(self):
+        rows = players_view(self._league(old=True), set(), None)['players']
+        for r in rows:
+            self.assertTrue(math.isfinite(r['s']['bpm']))
+            self.assertTrue(math.isfinite(r['s']['ws']))
+
+
+class TeamSeasonArchiveTests(unittest.TestCase):
+    def _league(self):
+        return ImpactTests()._league()
+
+    def test_team_season_archive_shape(self):
+        arch = team_season_archive(self._league(), None)
+        self.assertEqual(set(arch), {'A', 'B'})
+        a = arch['A']
+        for k in ('gp', 'w', 'l', 'ortg', 'drtg', 'pace', 'net', 'mov', 'ppg', 'oppg', 'rel_ortg', 'rel_drtg',
+                  'rel_ppg', 'rel_oppg', 'lg_ortg', 'lg_drtg', 'lg_ppg', 'lg_pace', 'po_w', 'po_l', 'players'):
+            self.assertIn(k, a)
+        mins = [p['min'] for p in a['players']]
+        self.assertEqual(mins, sorted(mins, reverse=True))
+        self.assertAlmostEqual(sum(t['rel_ortg'] * t['gp'] for t in arch.values()), 0.0, delta=0.5)
+        self.assertAlmostEqual(sum(t['rel_ppg'] * t['gp'] for t in arch.values()), 0.0, delta=0.01)
+        self.assertEqual((a['po_w'], a['po_l']), (0, 0))
+        for k in ('name', 'pos', 'gp', 'min', 'mpg', 'pts_pg', 'reb_pg', 'ast_pg', 'ts_pct', 'bpm', 'vorp', 'ws'):
+            self.assertIn(k, a['players'][0])
+
+    def test_team_season_stints_only(self):
+        mover = dict(pts=12, fga=10, fgm=5, reb=4, ast=3)
+        bs = scores(
+            game('g1', 1, '2027-10-23', 'A', 'C', [line('Mover', **mover)] + bench('A', pts=8, fga=7, fgm=3),
+                 [line('c', pts=10, fga=9, fgm=4)] + bench('C', pts=8, fga=7, fgm=3)),
+            game('g2', 5, '2027-10-27', 'B', 'C', [line('Mover', pts=20, fga=14, fgm=9)] + bench('B', pts=9, fga=7, fgm=4),
+                 [line('c', pts=10, fga=9, fgm=4)] + bench('C', pts=8, fga=7, fgm=3)))
+        arch = team_season_archive(bs, None)
+        on_a = next(p for p in arch['A']['players'] if p['name'] == 'Mover')
+        on_b = next(p for p in arch['B']['players'] if p['name'] == 'Mover')
+        self.assertEqual((on_a['gp'], on_a['pts_pg']), (1, 12.0))
+        self.assertEqual((on_b['gp'], on_b['pts_pg']), (1, 20.0))
+
+    def test_team_season_archive_empty(self):
+        self.assertEqual(team_season_archive({}, None), {})
+
+
 class TeamsViewTests(unittest.TestCase):
     CONF = {'A': 'East', 'B': 'West'}
 
@@ -178,8 +267,11 @@ class TeamsViewTests(unittest.TestCase):
         return next(t for t in view['teams'] if t['name'] == name)
 
     def test_team_ratings_from_both_sides(self):
+        # Real possessions (basketball-reference): FGA - ORB + 0.44 FTA + TOV; these lines carry no ORB counter, so
+        # ORB = OREB_SHARE x rebounds.
         a = self._team(teams_view(self._one_game(), self.CONF, None), 'A')
-        poss = (100 + (78 + 0.44 * 20 + 9)) / 2
+        share = CONFIG.ANALYTICS.OREB_SHARE
+        poss = ((80 - share * 44 + 0.44 * 25 + 9) + (78 - share * 38 + 0.44 * 20 + 9)) / 2
         self.assertEqual(a['s']['pace'], round(poss, 1))
         self.assertEqual(a['s']['ortg'], round(100 * 100 / poss, 1))
         self.assertEqual(a['s']['drtg'], round(100 * 90 / poss, 1))
@@ -253,6 +345,11 @@ class LeagueViewTests(unittest.TestCase):
             for k in ('ortg', 'drtg', 'net', 'exp_w', 'luck'):
                 self.assertEqual(league[t['name']][k], t['s'][k])
             self.assertEqual(league[t['name']]['w'], t['w'])
+
+    def test_league_pace_counts_offensive_rebounds(self):
+        view = league_view(self._two_months(), None)
+        team_pace = [t['s']['pace'] for t in teams_view(self._two_months(), {}, None)['teams']]
+        self.assertAlmostEqual(view['baseline']['pace'], sum(team_pace) / len(team_pace), delta=0.2)
 
     def test_months_and_baseline(self):
         view = league_view(self._two_months(), 'A')

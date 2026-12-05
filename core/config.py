@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Tuple
+from typing import Dict, Tuple
 
 
 @dataclass(frozen=True)
@@ -231,6 +231,22 @@ class HomeCourt:
 class Progression:
     """## CHANGED: Stronger regression and development tied to experience."""
 
+    # Playing-time factor of the summer growth (core/growth.py, shown in Development as "Growth this season"):
+    # ((min MPG, min GP, factor), ...) best first, else PLAYING_TIME_FLOOR. Performance multiplier on PVS - OVR:
+    # PERF_MULT_STEPS ((delta <=, mult), ...) up to summer age 25, except PERF_MULT_ELITE_YOUTH (summer age <=,
+    # POT >=, delta <=, mult; else 1.0); PERF_MULT_PRIME (delta <=, mult) at 26-29. Potential erosion at summer
+    # ages POT_EROSION_AGES with GP < POT_EROSION_MIN_GP or MPG < POT_EROSION_MIN_MPG. Summer age = age + 1.
+    PLAYING_TIME_BANDS: tuple = ((24.0, 50, 1.00), (18.0, 40, 0.70), (12.0, 30, 0.40), (6.0, 20, 0.15))
+    PLAYING_TIME_FLOOR: float = 0.05
+    PERF_MULT_STEPS: tuple = ((-6.0, 0.25), (-3.0, 0.60))
+    PERF_MULT_ELITE_YOUTH: tuple = (21, 85, -4.0, 0.85)
+    PERF_MULT_PRIME: tuple = (-4.0, 0.50)
+    POT_EROSION_AGES: tuple = (22, 25)
+    POT_EROSION_MIN_GP: int = 25
+    POT_EROSION_MIN_MPG: float = 10.0
+    OUTLOOK_MAX_AGE: int = 29
+    SEASON_GAMES: int = 82
+
     # Share of the gap to potential a young player (<= 25) closes in a year with full minutes. 0.30 took everyone
     # who played to his ceiling by 25: a progression-only lab (20 offseasons, 8 seeds) had 85+ players 32 -> 48 at
     # year 10; 0.25 keeps the talent curve near the start (top-8 77.6 -> 77.4, 85+ 32 -> 30 at year 20).
@@ -305,12 +321,31 @@ class Coaching:
 
     # Thresholds for a "rotation" substitution
     SUBSTITUTION_LOW_ENERGY_LIMIT: int = 60 # Low energy, a good moment for a change
+    # The same limit for a non-star more than MINUTES_TARGET_TOLERANCE minutes under his set-minutes pace
+    SUBSTITUTION_UNDER_TARGET_ENERGY_LIMIT: int = 38
 
 
     # Foul limits
     FOUL_OUT_LIMIT: int = 6
     
     MINUTES_TARGET_TOLERANCE: int = 4
+
+    # Rating points a player loses at a role that is not his own: [his role][the role he plays] (core/lineup.py,
+    # substitutions, absent starters). The starting five picker tries the best LINEUP_CANDIDATES_PER_POSITION
+    # players at each open position.
+    POSITION_COMPATIBILITY_PENALTY: dict = field(default_factory=lambda: {
+        'PG': {'PG': 0, 'SG': 4, 'SF': 15, 'PF': 28, 'C': 40},
+        'SG': {'PG': 5, 'SG': 0, 'SF': 5, 'PF': 22, 'C': 40},
+        'SF': {'PG': 25, 'SG': 6, 'SF': 0, 'PF': 6, 'C': 22},
+        'PF': {'PG': 35, 'SG': 25, 'SF': 8, 'PF': 0, 'C': 4},
+        'C': {'PG': 40, 'SG': 35, 'SF': 20, 'PF': 5, 'C': 0},
+    })
+    LINEUP_CANDIDATES_PER_POSITION: int = 3
+    # Close game, last minutes (Squadra.decidi_sostituzioni): a rotation player on the bench replaces the man on the
+    # court ranked lowest, by OVR for a CPU team (by more than CLUTCH_SWAP_OVR_MARGIN) and by the user's set minutes
+    # for the user team (by more than CLUTCH_SWAP_MINUTES_MARGIN). Players with 0 set minutes never close.
+    CLUTCH_SWAP_OVR_MARGIN: int = 3
+    CLUTCH_SWAP_MINUTES_MARGIN: int = 2
 
     # Coach development, once per offseason (Tournament._gestisci_progressione_coach). Ratings grow only after a
     # season over expectations: +1 per GROWTH_WINS_PER_POINT wins above the expected, at most
@@ -560,6 +595,45 @@ class CoachingStyles:
 @dataclass(frozen=True)
 class CoachingTactics:
     """Defines the in-game tactical adjustments (Points of Emphasis) a coach can make."""
+    # Playbook numbers (shown on the Playbook labels through /api/team-manager/info). Each possession picks an
+    # orchestrator (who brings the ball up and calls the play) and a focus (who the play is run for).
+    # Orchestrator weight multipliers by touch role and for the 1st option, used when no ball handler is set:
+    TOUCH_ORCHESTRATOR_MULT: dict = field(default_factory=lambda: {
+        "GO_TO_GUY": 1.50, "ROOKIE_FOCUS": 1.35, "SECONDARY": 1.15, "ROLE_PLAYER": 0.70, "DEFENSE_ONLY": 0.40})
+    FIRST_OPTION_ORCHESTRATOR_MULT: float = 1.30
+    # With a ball handler set, only the handlers change the orchestrator weight (touch roles and options then
+    # decide only the focus): a go-to center no longer brings the ball up.
+    BALL_HANDLER_MULT: float = 3.0
+    BALL_HANDLER_2_MULT: float = 1.8
+    # Focus priority points: 1st/2nd/3rd option, and by touch role (a go-to who is also the 1st option gets
+    # GO_TO_FIRST_OPTION_FOCUS_BONUS instead).
+    OPTION_FOCUS_BONUS: tuple = (24.0, 14.0, 8.0)
+    TOUCH_FOCUS_BONUS: dict = field(default_factory=lambda: {
+        "GO_TO_GUY": 18.0, "ROOKIE_FOCUS": 16.0, "SECONDARY": 10.0, "ROLE_PLAYER": -18.0, "DEFENSE_ONLY": -35.0})
+    GO_TO_FIRST_OPTION_FOCUS_BONUS: float = 10.0
+    # Playbook Pace. Fast: seconds off the transition and off each ball swing (never under 1 s). Slow: PACE_HOLD
+    # seconds of walking it up that run the game clock but not the shot clock (slowing the transition or the
+    # swings ate the shot clock and cost the slow team ~10 points a game in the lab).
+    PACE_SHIFT: dict = field(default_factory=lambda: {"7_SECONDS_OR_LESS": -1, "BALANCED": 0, "GRIT_AND_GRIND": 0})
+    PACE_SWING_SHIFT: dict = field(default_factory=lambda: {"7_SECONDS_OR_LESS": -1, "BALANCED": 0, "GRIT_AND_GRIND": 0})
+    PACE_HOLD: dict = field(default_factory=lambda: {"7_SECONDS_OR_LESS": 0, "BALANCED": 0, "GRIT_AND_GRIND": 1})
+    # Extra effects of a defensive scheme (they were the Points of Emphasis effects, now on the Playbook choice)
+    SCHEME_EFFECTS: dict = field(default_factory=lambda: {
+        "ZONE_2_3": {"help_defense_chance_modifier": 1.25},
+        "FULL_PRESS": {"steal_attempt_modifier": 1.5, "fatigue_increase_modifier": 1.3},
+    })
+    # Feed the hot hand (offense style): focus priority points per point he has scored tonight
+    HOT_HAND_FOCUS_PER_POINT: float = 1.2
+    # Old saves: a Points of Emphasis left on becomes its Playbook choice once (core/save_manager.migrate_poe)
+    POE_TO_PLAYBOOK: dict = field(default_factory=lambda: {
+        "Pound the Paint": ("offensive_focus", "POUND_PAINT"),
+        "Hunt for Threes": ("offensive_focus", "HUNT_THREES"),
+        "Feed the Hot Hand": ("offensive_focus", "FEED_HOT_HAND"),
+        "Push the Pace": ("pace_preference", "7_SECONDS_OR_LESS"),
+        "Protect the Paint": ("defensive_scheme", "ZONE_2_3"),
+        "Run Shooters Off the Line": ("defensive_scheme", "ZONE_3_2"),
+        "Full-Court Press": ("defensive_scheme", "FULL_PRESS"),
+    })
     POINTS_OF_EMPHASIS: dict = field(default_factory=lambda: {
         # --- Offensive POEs ---
         "Pound the Paint": {
@@ -660,6 +734,9 @@ class History:
     TRIPLE_DOUBLES_TOP_N: int = 10
     # A single-season per-game record needs at least this many games that season.
     SEASON_RECORD_MIN_GAMES: int = 50
+    # Greatest Teams: player lines archived per team season (most minutes first), rows per all-time board.
+    GREATEST_ROSTER_LINES: int = 15
+    GREATEST_BOARD_SIZE: int = 25
 
 
 @dataclass(frozen=True)
@@ -724,6 +801,59 @@ class Analytics:
     PER_LEAGUE_AVG: float = 15.0
     # Names shown per leaders tile.
     LEADERS_PER_TILE: int = 3
+    # --- Impact metrics (core/impact_metrics.py), read-only: no AI reads them ---
+    # Box Plus/Minus 2.0, Daniel Myers (basketball-reference.com/about/bpm2.html, 2020). Rows are
+    # (stat, BPM at position 1, BPM at position 5, OBPM at position 1, OBPM at position 5), per 100 team
+    # possessions, interpolated on the estimated position. 'adj_pts' = points against the team's shooting put on the
+    # league's level: TSA x (PTS/TSA - team PTS/TSA + league PTS/TSA) (our reading of "adjusted for team context").
+    BPM_COEFS: tuple = (('adj_pts', 0.860, 0.860, 0.605, 0.605), ('tpm', 0.389, 0.389, 0.477, 0.477),
+                        ('ast', 0.580, 1.034, 0.476, 0.476), ('to', -0.964, -0.964, -0.579, -0.882),
+                        ('oreb', 0.613, 0.181, 0.606, 0.422), ('dreb', 0.116, 0.181, -0.112, 0.103),
+                        ('stl', 1.369, 1.008, 0.177, 0.294), ('blk', 1.327, 0.703, 0.725, 0.097),
+                        ('pf', -0.367, -0.367, -0.439, -0.439))
+    # Shot attempts, interpolated on the offensive role (1 creator .. 5 receiver), same column order.
+    BPM_ROLE_COEFS: tuple = (('fga', -0.560, -0.780, -0.330, -0.472), ('fta', -0.246, -0.343, -0.145, -0.208))
+    # Position estimate: intercept, then share of the team's stat while on court (fraction).
+    BPM_POSITION_COEFS: tuple = (('intercept', 2.130), ('reb', 8.668), ('stl', -2.486), ('pf', 0.992),
+                                 ('ast', -3.536), ('blk', 1.667))
+    # Offensive role estimate: intercept, share of team assists, share of team threshold points.
+    BPM_ROLE_REG: tuple = (6.00, -6.642, -8.544)
+    # Position constant (BPM, OBPM) at position 1, fading to 0 at position 3; role constant (BPM, OBPM) per 2 roles
+    # away from 3 (creators negative, receivers positive).
+    BPM_POS_CONST: tuple = (-0.818, -1.698)
+    BPM_ROLE_CONST: tuple = (2.774, 0.860)
+    # Threshold points: points above (team points per true shot attempt - this).
+    BPM_THRESHOLD_GAP: float = 0.33
+    # Small samples: blended with this many minutes at the listed position / at role BPM_PRIOR_ROLE.
+    BPM_PRIOR_MINUTES: float = 50.0
+    BPM_PRIOR_ROLE: float = 4.0
+    # Team constraint passes (minutes-weighted team mean of position and role = 3.0, clamped 1..5).
+    BPM_CONSTRAINT_PASSES: int = 20
+    # Spread around each team's mean after the team adjustment (1.0 = published formula). 0.75: with the published
+    # spread our stars sat at +12..+15 (top six of s42 / clippers deadline fixtures, 2026-12-01), the real MVP band
+    # is +8..+10; our box scores give stars a bigger share than real ones. VORP follows BPM; Win Shares untouched.
+    BPM_SPREAD_SCALE: float = 0.75
+    # VORP: BPM of a replacement player; VORP is scaled to a SEASON_GAMES season.
+    BPM_REPLACEMENT: float = -2.0
+    SEASON_GAMES: int = 82
+    # Oliver (Basketball on Paper) offensive / defensive ratings (basketball-reference.com/about/ratings.html).
+    OLIVER_QAST_MULT: float = 1.14
+    OLIVER_FT_WEIGHT: float = 0.4
+    OLIVER_ORB_MISS: float = 1.07
+    OLIVER_DRTG_BLEND: float = 0.2
+    # Win Shares (basketball-reference.com/about/ws.html): marginal points per win = MPW_FACTOR x league points per
+    # game x team pace / league pace; offense above OFF_REPLACEMENT x league points per possession, defense below
+    # DEF_REPLACEMENT x league points per possession.
+    WS_MPW_FACTOR: float = 0.32
+    WS_OFF_REPLACEMENT: float = 0.92
+    WS_DEF_REPLACEMENT: float = 1.08
+    # Those three numbers are the NBA's (about 29 points of margin per win). Our leagues have wider margins for the
+    # same wins (a 2-season health run, 2026-12-01: about 49 points per win, MVP at 28 Win Shares, team sums 8-10 off
+    # their wins), so each season fits its own points per win (least squares of wins over .500 on point margin) and
+    # the replacement gap that gives an average team half its games; NBA constants until teams average
+    # WS_FIT_MIN_GAMES games.
+    WS_FIT_TO_LEAGUE: bool = True
+    WS_FIT_MIN_GAMES: int = 10
 
 @dataclass(frozen=True)
 class TeamCard:
@@ -1223,19 +1353,27 @@ class Era:
     """How the league's style evolves with the year (main.py Tournament.get_era_*, core/game_engine.py).
 
     Calibration, real NBA (league team averages): 2002-03 95 PPG / 91 pace / 14.7 3PA / 34.9 3P%;
-    2010-11 99.6 / 92 / 18 / 35.8; 2020-21 112 / 99 / 34.6 / 36.7; 2024-25 ~114 / ~99.5 / ~37.5 / ~36.
+    2010-11 99.6 / 92 / 18 / 35.8; 2013-14 101 / 93.9 / 21.5 / 36.0; 2020-21 112 / 99 / 34.6 / 36.7;
+    2024-25 ~114 / ~99.5 / ~37.5 / ~36.
     """
     # Pace (possessions) logistic curve: floor + span / (1 + exp(-rate * (year - inflection))), clamped.
-    PACE_FLOOR: float = 0.910
-    PACE_SPAN: float = 0.125
-    PACE_INFLECTION: float = 2016.5
-    PACE_RATE: float = 0.28
+    # The engine plays ~98 possessions a team-game x this factor (pace lab 2026-12-01, 300 CPU games, linear), and a
+    # long save about one fewer. Steep step like the real league (flat ~92 to 2012, 94 in 2014, 100 from 2018):
+    # 0.942 in 2002, 0.959 in 2013, 1.001 in 2016, 1.020 in 2018, ceiling 1.030. The old curve (0.910 / 0.125 /
+    # 2016.5 / 0.28) left a 2013-14 save at ~92 possessions and 95 PPG against the real 93.9 and 101.
+    PACE_FLOOR: float = 0.942
+    PACE_SPAN: float = 0.088
+    PACE_INFLECTION: float = 2015.0
+    PACE_RATE: float = 0.70
     PACE_CLAMP: tuple = (0.900, 1.070)
     # Three-point volume multiplier, same logistic shape. A long 2002 save keeps more old-school shooters than
-    # the real league, so the span is wider than the raw real-world ratio to reach modern volume.
+    # the real league, so the span is wider than the raw real-world ratio to reach modern volume. The multiplier
+    # saturates (high-tendency shooters already hit the 85% cap in Partita._scegli_tipo_tiro): on the owner's 2013-14
+    # rosters 1.22 -> 1.47 moved the three-point share only 23.0% -> 24.2% (real 25.9%). Inflection 2015.5 -> 2012.5
+    # on 2026-12-01; modern seasons unchanged within noise (2020 1.77 -> 1.91, 2025 1.97 -> 2.01).
     THREE_FLOOR: float = 0.800
     THREE_SPAN: float = 1.250
-    THREE_INFLECTION: float = 2015.5
+    THREE_INFLECTION: float = 2012.5
     THREE_RATE: float = 0.24
     THREE_CLAMP: tuple = (0.78, 2.20)
     # Random walk of pace / 3PT volume from DRIFT_FROM_YEAR on: step range, mean reversion, clamps.
@@ -1274,6 +1412,9 @@ class Era:
     MODERN_START_FT_BOOST_END: float = -0.8
     # Play-In Tournament: first season it is played when the league setting asks for the historical default.
     PLAY_IN_DEFAULT_START_YEAR: int = 2020
+    # All-League and All-Defensive teams: two guards, two forwards and a center each until this season, positionless
+    # from it (the NBA dropped positions for the 2023-24 awards). Year = the season's start year (anno_corrente).
+    POSITIONLESS_ALL_TEAMS_START_YEAR: int = 2023
 
 @dataclass(frozen=True)
 class FrontOffice:
@@ -1953,6 +2094,115 @@ class Saves:
     CLOSE_SAVE_TIMEOUT_S: float = 60.0
 
 @dataclass(frozen=True)
+class ShotLocation:
+    """Court spot of each shot in a watched game (core/shot_location.py), for the Courtside Live shot map.
+    Descriptive only: the engine has already chosen the shot (zone and action); this places it on the floor.
+    Feet, in the attacking half: x from the baseline toward half court, y from the left sideline; rim at (RIM_X, 25)."""
+    RIM_X: float = 5.25
+    COURT_HALF_X: float = 47.0
+    COURT_WIDTH: float = 50.0
+    ARC_FT: float = 23.75              # 3-point arc radius
+    CORNER_FT: float = 22.0            # 3-point line in the corners (straight, parallel to the sideline)
+    CORNER_LINE_X: float = 14.0        # where the corner segment ends, from the baseline
+    MAX_LATERAL_FT: float = 24.0       # keeps spots inside the sidelines
+    RIM_MAX_FT: float = 4.0            # beyond this a 2 at the rim is a paint shot
+    DRIVE_FLOATER_SHARE: float = 0.25  # drives that end in a floater / runner in the paint
+    PAINT_FT: Tuple[float, float] = (4.0, 9.0)
+    POST_HOOK_FT: Tuple[float, float] = (4.0, 10.0)
+    POST_FADE_FT: Tuple[float, float] = (10.0, 16.0)
+    POST_FADE_ANGLE_DEG: Tuple[float, float] = (45.0, 85.0)   # off the block, baseline side
+    PULLUP_MID_FT: Tuple[float, float] = (14.0, 20.0)
+    PULLUP_MID_ANGLE_DEG: float = 60.0                        # elbows and top of the key
+    CATCH_MID_FT: Tuple[float, float] = (15.0, 21.5)
+    CATCH_MID_ANGLE_DEG: float = 85.0
+    CORNER3_SHARE_CATCH: float = 0.40
+    CORNER3_SHARE_PULLUP: float = 0.08
+    CORNER3_LATERAL_FT: Tuple[float, float] = (22.0, 23.5)
+    CORNER3_X: Tuple[float, float] = (1.0, 13.5)
+    ABOVE3_FT: Tuple[float, float] = (23.75, 26.5)
+    DEEP3_FT: Tuple[float, float] = (27.0, 31.0)
+    HEAVE_FT: Tuple[float, float] = (38.0, 46.0)   # end-of-period heave from the backcourt or near half court
+
+@dataclass(frozen=True)
+class ShotProfile:
+    """Free 2-pointers (catch-and-shoot, swing pass, forced shot): jumper or short shot near the basket, by size and
+    skills (core/shot_profile.py). Score in logit units, centred on an average player; share = MIN + (MAX-MIN) *
+    sigmoid(score)."""
+    BIAS: float = 1.5
+    MID_RATING_W: float = 0.06        # per point of mid-range rating above 60
+    MID_TENDENCY_W: float = 0.04      # per point of mid-range tendency above 50
+    CLOSE_RATING_W: float = 0.03      # per point of close-shot rating above 60 (toward the rim)
+    POST_RATING_W: float = 0.02       # per point of post control above 50
+    STRENGTH_W: float = 0.015         # per point of strength above 60
+    POST_TENDENCY_W: float = 0.015    # per point of post-up tendency above 30
+    ROLE_OFFSET: Dict[str, float] = field(default_factory=lambda: {
+        'PG': 0.3, 'SG': 0.3, 'SF': 0.1, 'PF': -0.5, 'C': -1.0})
+    MIN_MID: float = 0.10
+    MAX_MID: float = 0.97
+    SHORT_TWO_MAKE_MALUS: float = 16.0  # make-% points off a short 2 from a set (not a drive): keeps team FG% as before
+
+@dataclass(frozen=True)
+class Situation:
+    """Game situation director (core/game_situation.py): end-of-period and close-game plans, fouls to stop the clock,
+    timeouts. The coach's tactical_acumen sets how often a plan is executed well (EXEC_*)."""
+    # Coach execution: chance at acumen 50, gain per acumen point (75 -> ~0.80, 99 -> ~0.95), bounds
+    EXEC_AT_50: float = 0.65
+    EXEC_PER_POINT: float = 0.00612
+    EXEC_MIN: float = 0.50
+    EXEC_MAX: float = 0.97
+    # Tension (0..1): late in the last period and close; playoffs add a floor in every period
+    TENSION_SECONDS: int = 300
+    TENSION_MARGIN: int = 12
+    PLAYOFF_TENSION: float = 0.35
+    STAR_FOCUS_WEIGHT: float = 3.0     # star's orchestrator weight x (1 + focus * this)
+    HOT_HAND_POINTS: int = 8           # hot hand: points in this game above this + 2 per period played
+    HOT_HAND_SHARE: float = 0.4        # share of the star's boost a hot teammate gets
+    STAR_ISO_FOCUS: float = 0.6        # from this focus the star with the ball goes 1-on-1 ...
+    STAR_ISO_CHANCE: float = 80.0      # ... at least this often (%), instead of swinging the ball
+    STAR_THREE_GAP: int = 5            # down 3: the best shooter takes it unless the star is within this 3PT rating
+    STAR_PLAY_SHARE: float = 0.6       # set plays are run for the star with chance focus x this
+    # End of period
+    HEAVE_SECONDS: int = 2
+    PLANNED_SET_MIN_SECONDS: int = 5   # a planned possession with at least this much runs a quick set play
+    HEAVE_MAKE: float = 0.04
+    LAST_SHOT_TARGET: Tuple[int, int] = (1, 4)   # seconds left when the last shot goes up
+    LAST_SHOT_PLAY_SECONDS: int = 4              # seconds the final play takes after the clock is run down
+    TWO_FOR_ONE_WINDOW: Tuple[int, int] = (28, 42)
+    TWO_FOR_ONE_SHOT: Tuple[int, int] = (6, 10)  # shot clock used for the first of the two shots
+    # Close game (last period)
+    CLOSE_GAME_SECONDS: int = 120
+    CLOSE_MARGIN: int = 8
+    MILK_BURN: Tuple[int, int] = (6, 10)
+    HURRY_WINDOW: int = 10
+    HURRY_THREE_SECONDS: int = 60
+    HURRY_3PT_BONUS: float = 20.0      # 3PA chance points when the trailing team needs threes
+    DENY_SECONDS: int = 24             # up 3 with this little left: the defense takes away the three
+    DENY_3PT_CHANCE: float = 20.0      # 3PA chance points off
+    DENY_3PT_MAKE: float = 4.0         # 3P make-% points off
+    # Fouls to stop the clock (defense trailing)
+    FOUL_LAST_SECONDS: int = 28        # trailing by 1..FOUL_MAX_MARGIN once the offense can run the clock out
+    FOUL_MAX_SECONDS: int = 60         # trailing by FOUL_MULTI_MARGIN..FOUL_MAX_MARGIN: foul earlier
+    FOUL_MULTI_MARGIN: int = 4
+    FOUL_MAX_MARGIN: int = 8
+    LATE_BONUS_FOULS: int = 2          # last 2:00 of a period: the 2nd team foul already gives free throws
+    LATE_BONUS_SECONDS: int = 120
+    FOUL_CYCLE_SECONDS: int = 6         # one foul-and-score trip: the reach test of a foul
+    TEAM_FOULS_TO_BONUS: int = 5       # most fouls a defense needs to send the offense to the line
+    HACK_FT_MAX: int = 45              # Hack-a-Shaq only on a free-throw rating below this
+    HACK_MAX_SECONDS: int = 480        # and only in the last 8 minutes of the last period
+    HACK_MAX_MARGIN: int = 12
+    HACK_CHANCE: float = 0.15
+    # Timeouts
+    TIMEOUTS_PER_GAME: int = 6
+    TIMEOUTS_PER_OVERTIME: int = 2
+    RUN_THRESHOLD: int = 6             # unanswered points that make a coach stop the game
+    STOP_RUN_CHANCE: float = 0.7
+    TIMEOUT_RESERVE: int = 2           # a good coach keeps these for the end
+    ADVANCE_SECONDS: int = 24          # last period, this little left and within ADVANCE_MARGIN: advance the ball
+    ADVANCE_MARGIN: int = 3
+    FT_SWAP_MAX: int = 65              # leading late: a player below this FT rating is swapped for a better one
+
+@dataclass(frozen=True)
 class LiveSim:
     """Live day-by-day simulation runs (server.py run flag)."""
     # A run with no sim-day request for this long (window reloaded mid-run) no longer locks the game routes.
@@ -2050,6 +2300,8 @@ class Awards:
     DPOY_STEAL_WEIGHT: float = 2.5
     DPOY_BLOCK_WEIGHT: float = 2.5
     DPOY_DREB_WEIGHT: float = 0.25
+    # Defensive IQ plus the better of interior / perimeter defense, times this, on top of the stats.
+    DPOY_RATING_WEIGHT: float = 0.05
     DPOY_WIN_BASE: float = 0.75
     DPOY_WIN_WEIGHT: float = 0.5
     DPOY_TEAM_DEFENSE_WEIGHT: float = 2.0
@@ -2059,6 +2311,61 @@ class Awards:
     DPOY_FATIGUE_CAREER_MAX: float = 0.06
     DPOY_FATIGUE_FLOOR: float = 0.75
     DPOY_MVP_SHARE: float = 0.90
+    # Games a player needs for MVP, DPOY, All-League and All-Defensive; rookies for ROY and All-Rookie.
+    AWARD_MIN_GP: int = 60
+    ROOKIE_MIN_GP: int = 40
+    # MVP and All-League score (main.Tournament._mvp_scorer): VORP and Win Shares (both on an 82-game pace) plus a
+    # little scoring, times the team's record (WIN_BASE + win% x WIN_WEIGHT); the MVP alone also pays voter fatigue
+    # (back-to-back, three-peat, career wins).
+    MVP_VORP_WEIGHT: float = 1.0
+    MVP_WS_WEIGHT: float = 0.4
+    MVP_PPG_WEIGHT: float = 0.1
+    # Record term (also in the old per-game formula): 59-23 is worth +49% over 32-50 and 71-11 +70%, so a star on a
+    # lottery team almost never wins. 0.8 / 0.6 (+19%) let a 32-50 star beat a 59-23 one (owner's save, 2026-12-01).
+    MVP_WIN_BASE: float = 0.4
+    MVP_WIN_WEIGHT: float = 1.4
+    # DPOY and All-Defensive score (main.Tournament._defense_award_scorer): Defensive Win Shares (82-game pace) and
+    # DBPM plus a small reputation term (defensive IQ + the better of interior / perimeter defense: box scores alone
+    # miss perimeter stoppers), times the record and team-defense terms below.
+    DPOY_DWS_WEIGHT: float = 1.0
+    DPOY_DBPM_WEIGHT: float = 0.5
+    DPOY_REPUTATION_WEIGHT: float = 0.02
+    # Award race (main.Tournament.award_race, Awards page and news): the top RACE_CANDIDATES MVP / DPOY votes, with
+    # odds = softmax of (vote / leader's vote) x sharpness; sharpness grows from START to END over the season, so
+    # November odds are spread and April odds sit near the final ranking. Games floor = AWARD_MIN_GP x share played.
+    RACE_CANDIDATES: int = 10
+    # 5 -> 25 gave the leader 76% after 23 games of a health-run season (2026-12-01): too sure for November.
+    RACE_SHARPNESS_START: float = 2.0
+    RACE_SHARPNESS_END: float = 20.0
+    # Race news once each when the league's mean team games reach these (about 20 games in, the All-Star break,
+    # two weeks left).
+    RACE_NEWS_GAMES: tuple = (20, 52, 75)
+    # Without box scores (hand-built leagues in tests) the old per-game formulas run: the MVP_*_WEIGHT counting
+    # weights below and the DPOY_STEAL/BLOCK/DREB/RATING weights above.
+    MVP_PTS_WEIGHT: float = 1.0
+    MVP_REB_WEIGHT: float = 1.15
+    MVP_AST_WEIGHT: float = 1.35
+    MVP_STL_WEIGHT: float = 1.5
+    MVP_BLK_WEIGHT: float = 1.5
+    MVP_TOV_WEIGHT: float = 1.1
+    MVP_FATIGUE_REPEAT: float = 0.09
+    MVP_FATIGUE_THREE_PEAT: float = 0.11
+    MVP_FATIGUE_CAREER_EACH: float = 0.015
+    MVP_FATIGUE_CAREER_MAX: float = 0.06
+    MVP_FATIGUE_FLOOR: float = 0.75
+    # All-League and All-Defensive: this many teams of five, ranked on the MVP score without fatigue and on the DPOY
+    # score without fatigue or MVP discount; the MVP / DPOY always makes the first team. Before
+    # CONFIG.ERA.POSITIONLESS_ALL_TEAMS_START_YEAR each team is (roles, places) in this order.
+    ALL_LEAGUE_TEAMS: int = 3
+    ALL_DEFENSIVE_TEAMS: int = 2
+    ALL_TEAM_SLOTS: tuple = ((("PG", "SG"), 2), (("SF", "PF"), 2), (("C",), 1))
+    # Sixth Man: SIXTH_MAN_MIN_GP games under SIXTH_MAN_MAX_MPG minutes a game; points plus weighted assists,
+    # rebounds and steals per game.
+    SIXTH_MAN_MIN_GP: int = 50
+    SIXTH_MAN_MAX_MPG: float = 25.0
+    SIXTH_MAN_AST_WEIGHT: float = 1.2
+    SIXTH_MAN_REB_WEIGHT: float = 0.8
+    SIXTH_MAN_STL_WEIGHT: float = 1.2
 
 @dataclass(frozen=True)
 class Config:
@@ -2100,6 +2407,9 @@ class Config:
     SAVES: Saves = Saves()
     NEWS: News = News()
     LIVE_SIM: LiveSim = LiveSim()
+    SHOT_LOCATION: ShotLocation = ShotLocation()
+    SHOT_PROFILE: ShotProfile = ShotProfile()
+    SITUATION: Situation = Situation()
 
 CONFIG = Config()
 # --- Helpers reading CONFIG (no data here: every value lives in the sections above) ---

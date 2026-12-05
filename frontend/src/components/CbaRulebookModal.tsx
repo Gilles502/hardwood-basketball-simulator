@@ -258,7 +258,7 @@ export const CbaRulebookModal: React.FC<CbaRulebookModalProps> = ({ isOpen, onCl
                 <div style={{ padding: '16px', borderRadius: '10px', backgroundColor: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)' }}>
                   <h4 style={{ margin: '0 0 6px', color: '#f5ede1' }}>Smart Rotations (8-12 Men)</h4>
                   <p style={{ margin: 0, fontSize: '13px', color: '#c9a27a' }}>
-                    The coach makes substitutions based on fatigue, fouls committed and the tactical setup (offensive and defensive Points of Emphasis).
+                    The coach makes substitutions based on fatigue, fouls committed and the minutes you set; your Playbook decides the style, pace, ball handlers and defense.
                   </p>
                 </div>
 

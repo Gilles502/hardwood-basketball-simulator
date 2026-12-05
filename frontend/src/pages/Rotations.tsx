@@ -6,10 +6,12 @@ import { DashboardTabs } from '../components/DashboardTabs';
 import { LineupTab } from './rotations/LineupTab';
 import { MinutesTab } from './rotations/MinutesTab';
 import { PlaybookTab } from './rotations/PlaybookTab';
-import type { TacticalPlan } from './rotations/PlaybookTab';
+import type { TacticalPlan, TacticsNumbers } from './rotations/PlaybookTab';
 import { OpponentTab } from './rotations/OpponentTab';
 import { RolesTab } from './rotations/RolesTab';
 import type { RoleChange } from './rotations/RolesTab';
+import { buildPresetMinutes } from '../utils/rotationPresets';
+import type { GrowthOutlook } from '../utils/growthOutlook';
 import './dashboard/Dashboard.css'; // dash-header / dash-tabs, shared with the Dashboard
 import './rotations/Rotations.css';
 import {
@@ -34,6 +36,7 @@ interface RosterPlayer {
   valutazioni_posizionali?: Record<string, number>;
   ruolo_originale?: string | null;
   ovr_if_role?: Record<string, number>;
+  growth_outlook?: GrowthOutlook | null;
 }
 
 interface CoachData {
@@ -78,7 +81,7 @@ export const Rotations: React.FC<RotationsProps> = ({ initialTab = 'lineup' }) =
   const [coach, setCoach] = useState<CoachData | null>(null);
   const [coachStyles, setCoachStyles] = useState<CoachStyle[]>([]);
   const [customLineup, setCustomLineup] = useState<Record<string, string>>({});
-  const [activePoe, setActivePoe] = useState<string>('Balanced Approach');
+  const [tacticsNumbers, setTacticsNumbers] = useState<TacticsNumbers | null>(null);
   const [teamIntesa, setTeamIntesa] = useState<number>(75);
 
   // Tactical Plan State
@@ -91,7 +94,9 @@ export const Rotations: React.FC<RotationsProps> = ({ initialTab = 'lineup' }) =
     offensive_first_option: null,
     offensive_second_option: null,
     offensive_third_option: null,
-    player_touch_modifiers: {}
+    player_touch_modifiers: {},
+    ball_handler: null,
+    ball_handler_2: null
   });
 
   // Form State
@@ -113,7 +118,7 @@ export const Rotations: React.FC<RotationsProps> = ({ initialTab = 'lineup' }) =
         setCoach(data.coach || null);
         setCoachStyles(data.coach_styles || []);
         setCustomLineup(data.user_custom_lineup || data.custom_lineup || {});
-        setActivePoe(data.active_poe || 'Balanced Approach');
+        setTacticsNumbers(data.tactics_numbers || null);
         setTeamIntesa(data.intesa || 75);
         if (data.tactical_plan) {
           setTacticalPlan({
@@ -125,7 +130,9 @@ export const Rotations: React.FC<RotationsProps> = ({ initialTab = 'lineup' }) =
             offensive_first_option: data.tactical_plan.offensive_first_option || null,
             offensive_second_option: data.tactical_plan.offensive_second_option || null,
             offensive_third_option: data.tactical_plan.offensive_third_option || null,
-            player_touch_modifiers: data.tactical_plan.player_touch_modifiers || {}
+            player_touch_modifiers: data.tactical_plan.player_touch_modifiers || {},
+            ball_handler: data.tactical_plan.ball_handler || null,
+            ball_handler_2: data.tactical_plan.ball_handler_2 || null
           });
         }
 
@@ -155,50 +162,14 @@ export const Rotations: React.FC<RotationsProps> = ({ initialTab = 'lineup' }) =
 
   const isMinutesValid = totalHealthyMinutes === 240;
 
-  // Preset Rotations: Playoff Heavy, Balanced 10-Man, Deep Bench
+  // Preset Rotations: Playoff 8-man, Balanced 10-man, Deep 12-man (utils/rotationPresets: your starters get the
+  // starter minutes, the bench covers guards, wings and bigs)
   const applyRotationPreset = (type: 'playoff' | 'balanced' | 'deep') => {
-    const healthyRoster = [...roster].filter(p => !p.infortunato).sort((a, b) => b.ovr - a.ovr);
-    const newMinutes: Record<string, number> = {};
-
-    roster.forEach(p => { newMinutes[p.nome] = 0; });
-
-    if (type === 'playoff') {
-      // 8-Man Playoff Rotation (2 Stars @ 38m, 3 Starters @ 32m, 3 Bench @ 16m)
-      if (healthyRoster.length >= 8) {
-        newMinutes[healthyRoster[0].nome] = 38;
-        newMinutes[healthyRoster[1].nome] = 38;
-        newMinutes[healthyRoster[2].nome] = 32;
-        newMinutes[healthyRoster[3].nome] = 32;
-        newMinutes[healthyRoster[4].nome] = 32;
-        newMinutes[healthyRoster[5].nome] = 24;
-        newMinutes[healthyRoster[6].nome] = 24;
-        newMinutes[healthyRoster[7].nome] = 20;
-      }
-    } else if (type === 'balanced') {
-      // 10-Man Regular Season Rotation (Starters 32-34m, 5 Bench @ 14-16m)
-      if (healthyRoster.length >= 10) {
-        newMinutes[healthyRoster[0].nome] = 34;
-        newMinutes[healthyRoster[1].nome] = 34;
-        newMinutes[healthyRoster[2].nome] = 30;
-        newMinutes[healthyRoster[3].nome] = 28;
-        newMinutes[healthyRoster[4].nome] = 28;
-        newMinutes[healthyRoster[5].nome] = 18;
-        newMinutes[healthyRoster[6].nome] = 18;
-        newMinutes[healthyRoster[7].nome] = 18;
-        newMinutes[healthyRoster[8].nome] = 16;
-        newMinutes[healthyRoster[9].nome] = 16;
-      }
-    } else {
-      // 12-Man Deep Bench Rotation
-      const count = Math.min(12, healthyRoster.length);
-      const minsPer = Math.floor(240 / count);
-      let rem = 240 - (minsPer * count);
-      for (let i = 0; i < count; i++) {
-        newMinutes[healthyRoster[i].nome] = minsPer + (rem > 0 ? 1 : 0);
-        if (rem > 0) rem--;
-      }
+    const newMinutes = buildPresetMinutes(roster, customLineup, type);
+    if (!newMinutes) {
+      setError('Not enough healthy players for this preset.');
+      return;
     }
-
     setMinutes(newMinutes);
     setSuccessMessage(`Rotation preset '${type.toUpperCase()}' applied! Remember to save.`);
     setTimeout(() => setSuccessMessage(null), 3500);
@@ -215,7 +186,6 @@ export const Rotations: React.FC<RotationsProps> = ({ initialTab = 'lineup' }) =
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           minutes: minutes,
-          active_poe: activePoe,
           custom_lineup: customLineup,
           tactical_plan: tacticalPlan
         })
@@ -469,6 +439,7 @@ export const Rotations: React.FC<RotationsProps> = ({ initialTab = 'lineup' }) =
             customLineup={customLineup}
             minutes={minutes}
             plan={tacticalPlan}
+            numbers={tacticsNumbers}
             onPlanChange={setTacticalPlan}
           />
         </div>

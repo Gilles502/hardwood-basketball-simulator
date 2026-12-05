@@ -304,7 +304,7 @@ export const SimulationCard: React.FC<SimulationCardProps> = ({ onOpenHub }) => 
           return (
             <div className="sim-controls">
               <button className="btn btn-primary" onClick={() => simulatePlayoffsTurno()}>
-                <Trophy size={18} style={{ marginRight: '6px' }} /> Simulate Playoff Round
+                <Trophy size={18} style={{ marginRight: '6px' }} /> Simulate Next Playoff Night
               </button>
             </div>
           );

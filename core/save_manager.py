@@ -203,7 +203,7 @@ from core.models import (
     GMBadge, GMAchievement
 )
 from core.records import export_raw_records, import_raw_records
-from core.config import normalize_owner_personality
+from core.config import CONFIG, normalize_owner_personality
 from core.roles import normalize_role, normalize_role_keys
 from core.news_generator import export_raw_news, import_raw_news
 
@@ -226,8 +226,25 @@ def serialize_tactical_plan(tp: Any) -> Dict[str, Any]:
         "offensive_second_option": getattr(tp, 'offensive_second_option', None),
         "offensive_third_option": getattr(tp, 'offensive_third_option', None),
         "player_touch_modifiers": getattr(tp, 'player_touch_modifiers', {}),
+        "ball_handler": getattr(tp, 'ball_handler', None),
+        "ball_handler_2": getattr(tp, 'ball_handler_2', None),
         "opponent_plans": getattr(tp, 'opponent_plans', {})
     }
+
+def migrate_poe(squadra: Any) -> None:
+    """Points of Emphasis left on in an old save (no screen showed or changed them any more) become their Playbook
+    choice once, only where that Playbook field is still at its default; then the POE is reset."""
+    poe = getattr(squadra, 'active_poe', None)
+    if not poe or poe == "Balanced Approach":
+        return
+    tp = getattr(squadra, 'tactical_plan', None)
+    target = CONFIG.COACHINGTACTICS.POE_TO_PLAYBOOK.get(poe)
+    if tp is not None and target:
+        field_name, value = target
+        if getattr(tp, field_name, None) == getattr(TacticalPlan(), field_name):
+            setattr(tp, field_name, value)
+    squadra.active_poe = "Balanced Approach"
+
 
 def deserialize_tactical_plan(data: Optional[Dict[str, Any]]) -> TacticalPlan:
     """Rebuilds a TacticalPlan object from a serialized dictionary."""
@@ -246,6 +263,8 @@ def deserialize_tactical_plan(data: Optional[Dict[str, Any]]) -> TacticalPlan:
         offensive_second_option=data.get("offensive_second_option", None),
         offensive_third_option=data.get("offensive_third_option", None),
         player_touch_modifiers=data.get("player_touch_modifiers", {}),
+        ball_handler=data.get("ball_handler"),
+        ball_handler_2=data.get("ball_handler_2"),
         opponent_plans=data.get("opponent_plans", {})
     )
 
@@ -871,6 +890,7 @@ def serialize_tournament_state(tournament_instance: Any, extra_playoff_data: Opt
         "gm_of_the_year": getattr(tournament_instance, 'gm_of_the_year', None),
         "all_nba_teams": [[getattr(p, 'nome', str(p)) for p in team] for team in getattr(tournament_instance, 'all_nba_teams', [])],
         "all_defensive_team": [getattr(p, 'nome', str(p)) for p in getattr(tournament_instance, 'all_defensive_team', [])],
+        "all_defensive_team_2nd": [getattr(p, 'nome', str(p)) for p in getattr(tournament_instance, 'all_defensive_team_2nd', [])],
         "all_rookie_team": [getattr(p, 'nome', str(p)) for p in getattr(tournament_instance, 'all_rookie_team', [])]
     }
 
@@ -982,6 +1002,7 @@ def serialize_tournament_state(tournament_instance: Any, extra_playoff_data: Opt
         "news_feed": export_raw_news(),
         "league_settings": getattr(tournament_instance, 'league_settings', {}),
         "box_scores": getattr(tournament_instance, 'box_scores', {}),
+        "award_race_news_done": list(getattr(tournament_instance, 'award_race_news_done', None) or []),
         "front_office": front_office.to_dict() if front_office is not None else None
     }
     
@@ -1122,6 +1143,7 @@ def restore_tournament_state(tournament_instance: Any, state_data: Dict[str, Any
                     s.active_poe = s_data["active_poe"]
                 if "tactical_plan" in s_data:
                     s.tactical_plan = deserialize_tactical_plan(s_data["tactical_plan"])
+                migrate_poe(s)
                 if "user_custom_lineup" in s_data:
                     s.user_custom_lineup = normalize_role_keys(s_data["user_custom_lineup"])
                 if "rotazioni_personalizzate_utente" in s_data:
@@ -1265,6 +1287,7 @@ def restore_tournament_state(tournament_instance: Any, state_data: Dict[str, Any
 
     # Restore box scores
     tournament_instance.box_scores = state_data.get("box_scores", {})
+    tournament_instance.award_race_news_done = list(state_data.get("award_race_news_done") or [])
 
     # Restore playoffs and play-in
     if "playoff_bracket_data" in state_data:
@@ -1471,6 +1494,7 @@ def restore_awards(tournament_instance: Any, awards: Dict[str, Any]):
     tournament_instance.gm_of_the_year = awards.get("gm_of_the_year")
     tournament_instance.all_nba_teams = [[players[n] for n in team if n in players] for team in awards.get("all_nba_teams", [])]
     tournament_instance.all_defensive_team = [players[n] for n in awards.get("all_defensive_team", []) if n in players]
+    tournament_instance.all_defensive_team_2nd = [players[n] for n in awards.get("all_defensive_team_2nd", []) if n in players]
     tournament_instance.all_rookie_team = [players[n] for n in awards.get("all_rookie_team", []) if n in players]
 
 

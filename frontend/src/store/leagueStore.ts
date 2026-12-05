@@ -4,6 +4,7 @@ import {
   reachedAfterDay, reachedBeforeDay, targetDay, targetLabel,
   type SimMilestones, type SimRun, type SimTarget,
 } from '../utils/simRun';
+import type { GrowthOutlook } from '../utils/growthOutlook';
 
 export interface PlayerStats {
   ppg: number;
@@ -54,6 +55,7 @@ export interface PlayerDetails {
   stats_rs: PlayerStats;
   stats_po: PlayerStats | null;
   last_progression?: any;
+  growth_outlook?: GrowthOutlook | null;   // this season's growth pace (players up to 28), core/growth.py
   premi?: string[];
   awards?: string[];
   anelli_vinti?: number;

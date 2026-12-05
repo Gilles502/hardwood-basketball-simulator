@@ -3,26 +3,26 @@
 What is coming to Hardwood Basketball Simulator. Plans can change: the order follows what players run into most.
 Ideas and bug reports are welcome in [Issues](https://github.com/Gilles502/hardwood-basketball-simulator/issues).
 
-## Next update: rookies and player development
+## Next: rookies
 
-- Every draft prospect gets a profile (a "story"): the raw teenager, the ready college senior, the European pro,
-  and more. It decides where he starts and how he can grow.
-- Clearer growth: you can see when and why a young player improves, and what playing time does for him.
-- Veterans who mentor young teammates.
-- A development view that shows each young player's outlook.
+- **Rookie profiles and development**: every draft prospect gets a profile (a "story": the raw teenager,
+  the ready college senior, the European pro, and more) that decides where they start and how they can grow,
+  clearer growth feedback, veteran mentoring, and a development outlook view.
+- **Clearer minutes feedback**: injury minute shifts shown, and clearer signs of fit, morale and fatigue.
 
 ## After that
 
+- **More eras and starting points**: a recent-era starting league alongside 2002, plus custom era settings
+  in mods so creators can build leagues from different decades.
 - **In-season cup**: a mid-season tournament with group games that also count in the standings.
-- **End-of-game basketball**: timeouts, last shots, two-for-one, fouling when behind.
-- **Shot chart**: every shot placed on the court, for games, players and teams.
-- **Impact metrics**: BPM, VORP and Win Shares.
 - **Smarter front offices**: GMs who remember past trades, more kinds of trade terms.
-- **In-game editor** for draft classes and rosters, to build your own leagues.
+- **League timeline & expansions**: franchises joining, relocating and realigning divisions as the years pass.
+- **In-game editor** for draft classes and rosters to build your own leagues, plus mod import/export.
 
 ## Further out
 
 - Deeper scouting, a draft combine, players who go abroad and come back.
 - Team chemistry and locker-room leaders.
+- Classic pre-three-point era mod support.
 - Press conferences, retired-jersey and Hall of Fame ceremonies.
 - Sharing mods.

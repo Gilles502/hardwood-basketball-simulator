@@ -188,6 +188,8 @@
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .mi-who small { display: block; margin-top: 2px; font-size: 11.5px; color: #6d5640; }
+.mi-who small.mi-growth { margin-top: 0; color: #1f7a45; }
+.mi-who small.mi-growth.is-risk { color: #c0392b; }
 .mi-locked { grid-column: 3 / -1; display: flex; align-items: center; gap: 6px; justify-content: flex-end; font-family: var(--font-display); font-weight: 800; letter-spacing: 1px; text-transform: uppercase; color: #c0392b; }
 
 /* Slider: quarter marks every 12 minutes, orange on the cream card, brown on the kraft card */
@@ -263,6 +265,7 @@
 
 /* Scoring order */
 .pb-pods { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.pb-hint { margin: 8px 0 0; font-size: 12.5px; color: #6d5640; }
 .pb-pod {
   min-width: 0; padding: 8px 10px; text-align: left; cursor: pointer;
   background: rgba(255, 255, 255, 0.35); border: 1px solid rgba(26, 19, 14, 0.18); border-radius: 6px;
